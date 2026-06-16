@@ -1,7 +1,7 @@
 use crate::{stats, thumbnails};
 use http::Response;
 use percent_encoding::percent_decode_str;
-use rsraw::{RawImage, ThumbFormat};
+use crate::raw_embedded;
 use std::path::{Path, PathBuf};
 
 pub fn register<R: tauri::Runtime>(
@@ -136,17 +136,6 @@ fn serve_image(path: &str) -> Result<(Vec<u8>, &'static str), String> {
 
 fn extract_raw_thumbnail(path: &str) -> Result<(Vec<u8>, &'static str), String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut raw = RawImage::open(&data).map_err(|e| e.to_string())?;
-    let mut thumbs = raw.extract_thumbs().map_err(|e| e.to_string())?;
-
-    let thumb = thumbs
-        .pop()
-        .ok_or_else(|| "no embedded thumbnails found".to_string())?;
-
-    let content_type = match thumb.format {
-        ThumbFormat::Jpeg => "image/jpeg",
-        _ => return Err(format!("unsupported thumbnail format: {:?}", thumb.format)),
-    };
-
-    Ok((thumb.data, content_type))
+    let jpeg = raw_embedded::extract_embedded_jpeg_bytes(&data)?;
+    Ok((jpeg, "image/jpeg"))
 }

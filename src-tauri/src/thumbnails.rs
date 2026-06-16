@@ -4,7 +4,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{ColorType, DynamicImage, GrayImage, ImageReader, Rgb, RgbImage};
 use jpeg_decoder::{Decoder as JpegDecoder, PixelFormat};
-use rsraw::{RawImage, ThumbFormat};
+use crate::raw_embedded;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::File;
@@ -580,21 +580,10 @@ fn parse_tiff_orientation(tiff: &[u8]) -> Option<u32> {
 
 fn decode_raw_embedded(path: &Path) -> Result<DynamicImage, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut raw = RawImage::open(&data).map_err(|e| e.to_string())?;
-    let mut thumbs = raw.extract_thumbs().map_err(|e| e.to_string())?;
-
-    let thumb = thumbs
-        .pop()
-        .ok_or_else(|| "no embedded thumbnails found".to_string())?;
-
-    match thumb.format {
-        ThumbFormat::Jpeg => {
-            ImageReader::with_format(Cursor::new(thumb.data), image::ImageFormat::Jpeg)
-                .decode()
-                .map_err(|e| e.to_string())
-        }
-        other => Err(format!("unsupported thumbnail format: {other:?}")),
-    }
+    let jpeg = raw_embedded::extract_embedded_jpeg_bytes(&data)?;
+    ImageReader::with_format(Cursor::new(jpeg), image::ImageFormat::Jpeg)
+        .decode()
+        .map_err(|e| e.to_string())
 }
 
 /*

@@ -1,6 +1,7 @@
 mod commands;
 mod protocol;
 mod queue;
+mod raw_embedded;
 mod stats;
 mod theme_watcher;
 mod thumbnails;
