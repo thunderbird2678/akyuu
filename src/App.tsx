@@ -1,0 +1,364 @@
+import { useMemo, useEffect, useCallback, useRef } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Link2, Link2Off } from "lucide-react";
+import type { ImageInfo } from "./types";
+import useAppStore, { rootOverlaps } from "./store/useAppStore";
+import { applyFilters, isFilterActive } from "./utils/filters";
+import { isUnderAnyFolder } from "./utils/folderTree";
+import { collapseGroups } from "./utils/grouping";
+import { usePalette } from "./hooks/usePalette";
+import { useScanEvents } from "./hooks/useScanEvents";
+import { Button } from "@/components/ui/button";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import PhotoGrid from "./components/PhotoGrid";
+import DetailView from "./components/DetailView";
+import FilterBar from "./components/FilterBar";
+import Sidebar from "./components/Sidebar";
+import ScanModal from "./components/ScanModal";
+import TagPalette from "./components/CommandPalette/TagPalette";
+import FilterPalette from "./components/CommandPalette/FilterPalette";
+import DebugOverlay from "./components/DebugOverlay";
+import ExportBordersModal from "./components/ExportBordersModal/ExportBordersModal";
+import StatusBar from "./components/StatusBar";
+
+interface LoadLibraryResult {
+  root: string;
+  cached: boolean;
+  folders: string[];
+  images: ImageInfo[];
+}
+
+interface AppProps {
+  initialRoots: string[];
+}
+
+const App = ({ initialRoots }: AppProps) => {
+  usePalette();
+  useScanEvents();
+
+  /*
+   * Per-slice selectors instead of a useAppStore() destructure. The
+   * destructure form subscribes to the whole store, so App rerenders on
+   * every unrelated state change - selection set mutations, tag catalog
+   * merges, zoom ticks, scan progress events - and since App is the
+   * parent of PhotoGrid + DetailView, those rerenders cascade even when
+   * nothing App actually reads has changed. Narrowing subscriptions to
+   * the exact slices App consumes lets the grid and viewer stay put
+   * during unrelated state churn.
+   */
+  const roots = useAppStore((s) => s.roots);
+  const activeFolderPaths = useAppStore((s) => s.activeFolderPaths);
+  const images = useAppStore((s) => s.images);
+  const selectedIndex = useAppStore((s) => s.selectedIndex);
+  const filter = useAppStore((s) => s.filter);
+  const filterBarVisible = useAppStore((s) => s.filterBarVisible);
+  const activePalette = useAppStore((s) => s.activePalette);
+  const exportBordersTargets = useAppStore((s) => s.exportBordersTargets);
+  const scan = useAppStore((s) => s.scan);
+  const groupRawJpeg = useAppStore((s) => s.groupRawJpeg);
+  const mergeRootResult = useAppStore((s) => s.mergeRootResult);
+  const setSelectedIndex = useAppStore((s) => s.setSelectedIndex);
+  const toggleFilterBar = useAppStore((s) => s.toggleFilterBar);
+  const toggleGroupRawJpeg = useAppStore((s) => s.toggleGroupRawJpeg);
+  const openPalette = useAppStore((s) => s.openPalette);
+  const closePalette = useAppStore((s) => s.closePalette);
+  const toggleDebugOverlay = useAppStore((s) => s.toggleDebugOverlay);
+
+  /*
+   * Collapse THEN filter. Filters run against the group's face (JPEG when
+   * paired), not every on-disk file, so a "rating ≥ 3" filter shows one
+   * tile per 3-star pair instead of surfacing the RAW separately with no
+   * rating of its own. memberMap is kept around for components that need
+   * to know "is this tile representing a group of 2+ files?" (currently
+   * just the Thumbnail badge).
+   */
+  const { displayImages, memberMap } = useMemo(() => {
+    const { images: collapsed, memberMap } = collapseGroups(
+      images,
+      groupRawJpeg,
+    );
+    return { displayImages: collapsed, memberMap };
+  }, [images, groupRawJpeg]);
+
+  const filteredImages = useMemo(() => {
+    const filtered = applyFilters(displayImages, filter);
+    /*
+     * activeFolderPaths empty means "show everything in the union"; otherwise
+     * narrow to images under any selected folder.
+     */
+    return activeFolderPaths.size > 0
+      ? filtered.filter((img) => isUnderAnyFolder(img.path, activeFolderPaths))
+      : filtered;
+  }, [displayImages, filter, activeFolderPaths]);
+
+  /*
+   * selectedIndex alone is not a safe gate for DetailView: filter changes can
+   * shrink filteredImages below the stored index, leaving DetailView to crash
+   * on images[selectedIndex].path etc. Derive "is a valid image actually at
+   * this index?" once and use that everywhere the grid/detail split is made.
+   * When it's false we fall back to grid view; the stale selectedIndex in the
+   * store gets overwritten the next time the user clicks a thumbnail.
+   */
+  const selectedImage =
+    selectedIndex !== null ? (filteredImages[selectedIndex] ?? null) : null;
+  const hasSelection = selectedImage !== null;
+
+  const sidebarImages = useMemo(
+    () => applyFilters(displayImages, filter),
+    [displayImages, filter],
+  );
+
+  /*
+   * Global hotkey listener on `window` - this is one of the rare genuine
+   * justifications for window-level event handling. There is no single DOM
+   * node that reliably holds focus across all app states (grid, detail view,
+   * palettes, filter bar inputs). The handler is stable because `openPalette`
+   * and `closePalette` are Zustand actions whose references never change.
+   */
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key === "t") {
+        e.preventDefault();
+        activePalette === "tag" ? closePalette() : openPalette("tag");
+      }
+      if (mod && e.key === "f") {
+        e.preventDefault();
+        activePalette === "filter" ? closePalette() : openPalette("filter");
+      }
+      /*
+       * Cmd/Ctrl+Shift+D toggles the dev stats overlay. Mirrors devtools
+       * conventions and avoids stomping on the browser's Cmd+D bookmark.
+       */
+      if (mod && e.shiftKey && (e.key === "D" || e.key === "d")) {
+        e.preventDefault();
+        toggleDebugOverlay();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [activePalette, openPalette, closePalette, toggleDebugOverlay]);
+
+  const addRoot = useCallback(
+    async (path: string) => {
+      const existing = useAppStore.getState().roots;
+      if (rootOverlaps(existing, path)) {
+        console.warn(
+          "Refused to add overlapping root:",
+          path,
+          "(conflicts with existing roots)",
+        );
+        return;
+      }
+      try {
+        const result = await invoke<LoadLibraryResult>("load_library", {
+          path,
+        });
+        mergeRootResult(result.root, {
+          folders: result.folders,
+          images: result.images,
+        });
+
+        /*
+         * Prewarm is per-root additive: the Rust side owns its own
+         * scheduler/semaphore, so calling it each time just extends the
+         * background queue. Fire-and-forget for the same reason as before -
+         * the on-demand protocol handler covers any thumb that prewarm
+         * hasn't reached yet.
+         */
+        invoke("prewarm_library", {
+          paths: result.images.map((img) => img.path),
+        }).catch((err) => console.error("prewarm_library failed:", err));
+      } catch (err) {
+        console.error("load_library failed for", path, err);
+      }
+    },
+    [mergeRootResult],
+  );
+
+  const handleAddLibrary = useCallback(async () => {
+    if (scan.active) return;
+    const selected = await open({ directory: true, multiple: false });
+    if (!selected) return;
+    await addRoot(selected as string);
+  }, [scan.active, addRoot]);
+
+  /*
+   * Bootstrap the persisted roots once on mount. StrictMode fires effects
+   * twice in dev; the ref gate prevents us from kicking off duplicate
+   * load_library IPC calls. The overlap check inside addRoot is a second
+   * line of defense - even without the ref, the second fire would no-op
+   * because each root would already be present.
+   */
+  const didHydrateRef = useRef(false);
+  useEffect(() => {
+    if (didHydrateRef.current) return;
+    didHydrateRef.current = true;
+    for (const root of initialRoots) {
+      addRoot(root);
+    }
+  }, [initialRoots, addRoot]);
+
+  const hasLibraryUI = roots.length > 0 || initialRoots.length > 0;
+  const folderGridKey =
+    activeFolderPaths.size === 0
+      ? "__all__"
+      : [...activeFolderPaths].sort().join("\0");
+
+  const headerLabel =
+    activeFolderPaths.size === 0
+      ? roots.length > 1
+        ? `${roots.length} libraries`
+        : (roots[0] ?? "")
+      : activeFolderPaths.size === 1
+        ? [...activeFolderPaths][0]
+        : `${activeFolderPaths.size} folders`;
+
+  if (!hasLibraryUI) {
+    return (
+      <>
+        <div className="flex h-screen w-screen items-center justify-center bg-background">
+          <div className="flex flex-col items-center gap-4">
+            <p className="text-muted-foreground text-sm tracking-widest uppercase">
+              Project Swift
+            </p>
+            <Button onClick={handleAddLibrary} size="lg" disabled={scan.active}>
+              {scan.active ? "Scanning…" : "Open Library"}
+            </Button>
+          </div>
+        </div>
+        <ScanModal />
+        <DebugOverlay />
+      </>
+    );
+  }
+
+  const detailPath = selectedImage?.path ?? null;
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <div className="flex flex-col h-screen w-screen bg-background text-foreground overflow-hidden">
+        <div
+          className={[
+            "flex flex-1 min-h-0 overflow-hidden transition-[filter]",
+            activePalette !== null || exportBordersTargets !== null
+              ? "blur-sm"
+              : "",
+          ].join(" ")}
+        >
+          <Sidebar
+            filteredImages={sidebarImages}
+            onAddLibrary={handleAddLibrary}
+          />
+          <div className="flex flex-1 flex-col overflow-hidden">
+            <header className="flex items-center justify-between px-4 py-2 border-b border-border shrink-0">
+              <span
+                className="text-muted-foreground text-xs truncate max-w-sm"
+                title={headerLabel}
+              >
+                {headerLabel}
+              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {filteredImages.length}
+                  {filteredImages.length !== displayImages.length &&
+                    `/${displayImages.length}`}{" "}
+                  {filteredImages.length === 1 ? "image" : "images"}
+                </span>
+                <Button
+                  variant={groupRawJpeg ? "secondary" : "ghost"}
+                  size="sm"
+                  onClick={toggleGroupRawJpeg}
+                  title={
+                    groupRawJpeg
+                      ? "RAW + JPEG are grouped: writes apply to both"
+                      : "Group RAW + JPEG pairs by filename"
+                  }
+                  className="h-7 px-2"
+                >
+                  {groupRawJpeg ? (
+                    <Link2 className="h-3 w-3" />
+                  ) : (
+                    <Link2Off className="h-3 w-3" />
+                  )}
+                </Button>
+                <Button
+                  variant={
+                    filterBarVisible || isFilterActive(filter)
+                      ? "secondary"
+                      : "ghost"
+                  }
+                  size="sm"
+                  onClick={toggleFilterBar}
+                >
+                  {isFilterActive(filter) ? "Filters ●" : "Filters"}
+                </Button>
+              </div>
+            </header>
+            {filterBarVisible && <FilterBar />}
+            <main className="flex-1 overflow-hidden relative">
+              {/*
+               * PhotoGrid stays mounted while DetailView is active so its scroll
+               * position and already-loaded <img> elements survive a round-trip.
+               * We use absolute-stacking + visibility rather than display:none
+               * because VirtuosoGrid's internal ResizeObserver would otherwise
+               * see 0x0 and collapse its virtual range, remounting items.
+               */}
+              {filteredImages.length > 0 ? (
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    visibility: hasSelection ? "hidden" : "visible",
+                    pointerEvents: hasSelection ? "none" : "auto",
+                  }}
+                  aria-hidden={hasSelection}
+                >
+                  {/*
+                   * Keying on activeFolderPath forces VirtuosoGrid to fully
+                   * remount when the user picks a different folder from the
+                   * sidebar. Without this, Virtuoso reuses its DOM nodes and
+                   * preserves scroll position from the previous selection,
+                   * which causes stale thumbnails to linger while new <img src>
+                   * fetches race to replace them.
+                   */}
+                  <PhotoGrid
+                    key={folderGridKey}
+                    images={filteredImages}
+                    memberMap={memberMap}
+                    onSelect={setSelectedIndex}
+                  />
+                </div>
+              ) : (
+                !hasSelection && (
+                  <div className="flex h-full items-center justify-center text-muted-foreground text-sm">
+                    {isFilterActive(filter)
+                      ? "No images match the current filters"
+                      : roots.length === 0
+                        ? "Loading library…"
+                        : "No supported images in this folder"}
+                  </div>
+                )
+              )}
+              {hasSelection && (
+                <div className="absolute inset-0">
+                  <DetailView images={filteredImages} />
+                </div>
+              )}
+            </main>
+          </div>
+        </div>
+
+        <StatusBar detailPath={detailPath} />
+
+        {activePalette === "tag" && <TagPalette />}
+        {activePalette === "filter" && <FilterPalette />}
+        {exportBordersTargets !== null && <ExportBordersModal />}
+        <ScanModal />
+        <DebugOverlay />
+      </div>
+    </TooltipProvider>
+  );
+};
+
+export default App;

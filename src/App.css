@@ -1,0 +1,84 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/*
+ * --wal-* custom properties are the single source of truth for colors in this
+ * app. usePalette writes them onto :root at runtime from pywal's colors.json.
+ * The values below are a neutral fallback so the UI isn't unstyled on first
+ * paint (before the Tauri invoke resolves) and for users without pywal.
+ */
+:root {
+  --wal-background: #0a0a0a;
+  --wal-foreground: #e5e5e5;
+  --wal-cursor: #e5e5e5;
+  --wal-accent: #737373;
+  --wal-color0: #0a0a0a;
+  --wal-color1: #525252;
+  --wal-color2: #737373;
+  --wal-color3: #a3a3a3;
+  --wal-color4: #737373;
+  --wal-color5: #a3a3a3;
+  --wal-color6: #d4d4d4;
+  --wal-color7: #e5e5e5;
+  --wal-color8: #171717;
+  --wal-color9: #262626;
+  --wal-color10: #404040;
+  --wal-color11: #525252;
+  --wal-color12: #737373;
+  --wal-color13: #a3a3a3;
+  --wal-color14: #d4d4d4;
+  --wal-color15: #ffffff;
+
+  --radius: 0.5rem;
+}
+
+@theme inline {
+  --color-background: var(--wal-background);
+  --color-foreground: var(--wal-foreground);
+
+  --color-card: var(--wal-color8);
+  --color-card-foreground: var(--wal-foreground);
+
+  --color-popover: var(--wal-color8);
+  --color-popover-foreground: var(--wal-foreground);
+
+  --color-primary: var(--wal-accent);
+  --color-primary-foreground: var(--wal-background);
+
+  --color-secondary: var(--wal-color9);
+  --color-secondary-foreground: var(--wal-foreground);
+
+  --color-muted: var(--wal-color9);
+  --color-muted-foreground: var(--wal-color7);
+
+  --color-accent: var(--wal-accent);
+  --color-accent-foreground: var(--wal-background);
+
+  --color-destructive: var(--wal-color1);
+  --color-destructive-foreground: var(--wal-foreground);
+
+  --color-border: var(--wal-color8);
+  --color-input: var(--wal-color8);
+  --color-ring: var(--wal-accent);
+
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--wal-background);
+  color: var(--wal-foreground);
+}
