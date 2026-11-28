@@ -13,6 +13,7 @@ import { toSwiftThumbUrl } from "../../utils/url";
 import useAppStore from "../../store/useAppStore";
 import { primeThumbPath, startExternalDrag } from "../../utils/drag";
 import { RatingDots } from "../Thumbnail";
+import ThumbnailContextMenu from "../ThumbnailContextMenu";
 
 interface Props {
   images: ImageInfo[];
@@ -90,48 +91,50 @@ const StripThumb = memo(
     const rating = image.rating ?? 0;
 
     return (
-      <button
-        onClick={() => onSelect(index)}
-        onMouseEnter={() => primeThumbPath(image.path)}
-        onDragStart={() => startExternalDrag([image.path])}
-        draggable
-        style={{
-          position: "absolute",
-          [isBottom ? "left" : "top"]: offset,
-          [isBottom ? "top" : "left"]: 0,
-          width: imgWidth,
-          height: imgHeight + META_ROW_HEIGHT,
-        }}
-        className={cn(
-          "box-border cursor-pointer focus:outline-none border-2 rounded-sm flex flex-col",
-          isSelected ? "border-accent z-10" : "border-transparent",
-        )}
-      >
-        <div
-          className="relative w-full overflow-hidden rounded-sm bg-transparent"
-          style={{ height: imgHeight }}
+      <ThumbnailContextMenu image={image} openIndex={index} viewer>
+        <button
+          onClick={() => onSelect(index)}
+          onMouseEnter={() => primeThumbPath(image.path)}
+          onDragStart={() => startExternalDrag([image.path])}
+          draggable
+          style={{
+            position: "absolute",
+            [isBottom ? "left" : "top"]: offset,
+            [isBottom ? "top" : "left"]: 0,
+            width: imgWidth,
+            height: imgHeight + META_ROW_HEIGHT,
+          }}
+          className={cn(
+            "box-border cursor-pointer focus:outline-none border-2 rounded-sm flex flex-col",
+            isSelected ? "border-accent z-10" : "border-transparent",
+          )}
         >
-          <img
-            src={toSwiftThumbUrl(image.path)}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                onArLoad(image.path, img.naturalWidth / img.naturalHeight);
-              }
-            }}
-            className="w-full h-full object-cover pointer-events-none"
-          />
-        </div>
-        <div
-          className="shrink-0 flex items-center justify-center"
-          style={{ height: META_ROW_HEIGHT }}
-        >
-          <RatingDots rating={rating} large />
-        </div>
-      </button>
+          <div
+            className="relative w-full overflow-hidden rounded-sm bg-transparent"
+            style={{ height: imgHeight }}
+          >
+            <img
+              src={toSwiftThumbUrl(image.path)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  onArLoad(image.path, img.naturalWidth / img.naturalHeight);
+                }
+              }}
+              className="w-full h-full object-cover pointer-events-none"
+            />
+          </div>
+          <div
+            className="shrink-0 flex items-center justify-center"
+            style={{ height: META_ROW_HEIGHT }}
+          >
+            <RatingDots rating={rating} large />
+          </div>
+        </button>
+      </ThumbnailContextMenu>
     );
   },
 );

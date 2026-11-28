@@ -22,6 +22,7 @@ import useAppStore, { clampZoom } from "../store/useAppStore";
 import { toSwiftImgUrl } from "../utils/url";
 import { primeThumbPath } from "../utils/drag";
 import FilmStrip from "./DetailView/FilmStrip";
+import ThumbnailContextMenu from "./ThumbnailContextMenu";
 import type { ImageInfo } from "../types";
 
 interface Props {
@@ -742,29 +743,35 @@ const DetailView = ({ images }: Props) => {
           }}
         >
           <div className="min-w-full min-h-full grid place-items-center">
-            <img
-              ref={imgRef}
-              src={toSwiftImgUrl(image.path)}
-              alt=""
-              onLoad={(e) => {
-                const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
-                cacheNaturalSize(image.path, w, h);
-                setImgNatural({ w, h });
-              }}
-              style={
-                displaySize
-                  ? { width: displaySize.w, height: displaySize.h }
-                  : undefined
-              }
-              className={cn(
-                displaySize
-                  ? "block select-none max-w-none"
-                  : "max-w-full max-h-full object-contain select-none",
-                zoom <= 1 ? "cursor-zoom-in" : "cursor-zoom-out",
-              )}
-              onClick={handleImageClick}
-              draggable={false}
-            />
+            <ThumbnailContextMenu
+              image={image}
+              openIndex={selectedIndex}
+              viewer
+            >
+              <img
+                ref={imgRef}
+                src={toSwiftImgUrl(image.path)}
+                alt=""
+                onLoad={(e) => {
+                  const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+                  cacheNaturalSize(image.path, w, h);
+                  setImgNatural({ w, h });
+                }}
+                style={
+                  displaySize
+                    ? { width: displaySize.w, height: displaySize.h }
+                    : undefined
+                }
+                className={cn(
+                  displaySize
+                    ? "block select-none max-w-none"
+                    : "max-w-full max-h-full object-contain select-none",
+                  zoom <= 1 ? "cursor-zoom-in" : "cursor-zoom-out",
+                )}
+                onClick={handleImageClick}
+                draggable={false}
+              />
+            </ThumbnailContextMenu>
           </div>
         </div>
 

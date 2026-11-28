@@ -24,8 +24,22 @@ interface Props {
    * detached thumbnail, though today we only wire it into grids).
    */
   openIndex: number | null;
+  /*
+   * Viewer mode (detail image + filmstrip): the menu acts on `image` alone and
+   * never consults grid selection, which is stale while the viewer is open.
+   * Right-clicking a filmstrip thumb also moves the viewer to it so
+   * viewer-scoped actions like the tag palette hit the same photo.
+   */
+  viewer?: boolean;
   children: ReactNode;
 }
+
+const isMac = /Mac/i.test(navigator.platform);
+const REVEAL_LABEL = isMac
+  ? "Reveal in Finder"
+  : /Win/i.test(navigator.platform)
+    ? "Show in File Explorer"
+    : "Show in File Manager";
 
 /*
  * Selection-aware right-click. Finder convention: right-click on a photo
@@ -38,7 +52,12 @@ interface Props {
  * menu is open - though Radix typically closes the menu on outside
  * clicks anyway).
  */
-const ThumbnailContextMenu = ({ image, openIndex, children }: Props) => {
+const ThumbnailContextMenu = ({
+  image,
+  openIndex,
+  viewer = false,
+  children,
+}: Props) => {
   const setSelection = useAppStore((s) => s.setSelection);
   const bulkUpdateRating = useAppStore((s) => s.bulkUpdateRating);
   const openPalette = useAppStore((s) => s.openPalette);
@@ -47,6 +66,10 @@ const ThumbnailContextMenu = ({ image, openIndex, children }: Props) => {
   const openExportBorders = useAppStore((s) => s.openExportBorders);
 
   const resolveTargets = (): string[] => {
+    if (viewer) {
+      if (openIndex !== null) setSelectedIndex(openIndex);
+      return [image.path];
+    }
     const state = useAppStore.getState();
     if (state.selectedPaths.has(image.path)) {
       return selectBulkTargets(state);
@@ -56,7 +79,7 @@ const ThumbnailContextMenu = ({ image, openIndex, children }: Props) => {
   };
 
   const count = useAppStore((s) =>
-    s.selectedPaths.has(image.path) ? s.selectedPaths.size : 1,
+    !viewer && s.selectedPaths.has(image.path) ? s.selectedPaths.size : 1,
   );
   const multi = count > 1;
 
@@ -101,12 +124,14 @@ const ThumbnailContextMenu = ({ image, openIndex, children }: Props) => {
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem
-          disabled={multi || openIndex === null}
-          onSelect={handleOpen}
-        >
-          Open
-        </ContextMenuItem>
+        {!viewer && (
+          <ContextMenuItem
+            disabled={multi || openIndex === null}
+            onSelect={handleOpen}
+          >
+            Open
+          </ContextMenuItem>
+        )}
         <ContextMenuSub>
           <ContextMenuSubTrigger>
             Rate {multi ? `(${count})` : ""}
@@ -134,7 +159,7 @@ const ThumbnailContextMenu = ({ image, openIndex, children }: Props) => {
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem disabled={multi} onSelect={handleReveal}>
-          Reveal in Finder
+          {REVEAL_LABEL}
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem
