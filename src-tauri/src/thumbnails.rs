@@ -1051,11 +1051,13 @@ pub fn spawn_prewarm(paths: Vec<String>) {
         return;
     }
 
-    stats::prewarm_reset(paths.len() as u64);
+    stats::prewarm_add(paths.len() as u64);
 
     let start_gen = current_gen();
     let paths = Arc::new(paths);
     let cursor = Arc::new(AtomicUsize::new(0));
+    /* Items this batch finished; the rest are forfeited if it's cancelled. */
+    let batch_done = Arc::new(AtomicUsize::new(0));
     /*
      * Shared worker-count so we know which worker is the last to drain;
      * only the last one clears the current-path display. Without this,
@@ -1068,6 +1070,7 @@ pub fn spawn_prewarm(paths: Vec<String>) {
         let paths = paths.clone();
         let cursor = cursor.clone();
         let active = active.clone();
+        let batch_done = batch_done.clone();
 
         tauri::async_runtime::spawn(async move {
             loop {
@@ -1090,6 +1093,7 @@ pub fn spawn_prewarm(paths: Vec<String>) {
                  */
                 if thumb_store::is_unwritable(&path) || try_read_cached(&path).is_some() {
                     stats::prewarm_mark_done();
+                    batch_done.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
 
@@ -1112,10 +1116,13 @@ pub fn spawn_prewarm(paths: Vec<String>) {
                 })
                 .await;
                 stats::prewarm_mark_done();
+                batch_done.fetch_add(1, Ordering::Relaxed);
             }
 
             if active.fetch_sub(1, Ordering::Relaxed) == 1 {
                 stats::prewarm_set_current(None);
+                let finished = batch_done.load(Ordering::Relaxed);
+                stats::prewarm_forfeit(paths.len().saturating_sub(finished) as u64);
             }
         });
     }

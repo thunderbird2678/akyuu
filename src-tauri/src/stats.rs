@@ -130,9 +130,42 @@ pub fn prewarm_mark_done() {
     COUNTERS.prewarm_done.fetch_add(1, Ordering::Relaxed);
 }
 
-pub fn prewarm_reset(total: u64) {
-    COUNTERS.prewarm_total.store(total, Ordering::Relaxed);
-    COUNTERS.prewarm_done.store(0, Ordering::Relaxed);
+/*
+ * Prewarm runs once per library, and libraries load concurrently, so a new
+ * batch must ADD to the progress rather than reset it - resetting while the
+ * previous library's workers were still marking items done is what produced
+ * "34767/20279 (171%)". Only when everything queued so far is finished does
+ * a new batch start the count fresh.
+ */
+static PREWARM_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn prewarm_add(count: u64) {
+    let _guard = PREWARM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let total = COUNTERS.prewarm_total.load(Ordering::Relaxed);
+    let done = COUNTERS.prewarm_done.load(Ordering::Relaxed);
+    if done >= total {
+        COUNTERS.prewarm_done.store(0, Ordering::Relaxed);
+        COUNTERS.prewarm_total.store(count, Ordering::Relaxed);
+    } else {
+        COUNTERS.prewarm_total.fetch_add(count, Ordering::Relaxed);
+    }
+}
+
+/*
+ * A batch cancelled partway (folder switch bumps the generation) gives back
+ * the items it never processed, so the bar can still reach 100% instead of
+ * sticking at e.g. 12000/20000 forever.
+ */
+pub fn prewarm_forfeit(count: u64) {
+    if count == 0 {
+        return;
+    }
+    let _guard = PREWARM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = COUNTERS
+        .prewarm_total
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |t| {
+            Some(t.saturating_sub(count))
+        });
 }
 
 /*
@@ -413,4 +446,38 @@ static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 
 pub fn process_start() -> Instant {
     *PROCESS_START.get_or_init(Instant::now)
+}
+
+#[cfg(test)]
+mod prewarm_progress_tests {
+    use super::*;
+
+    fn progress() -> (u64, u64) {
+        (
+            COUNTERS.prewarm_done.load(Ordering::Relaxed),
+            COUNTERS.prewarm_total.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn batches_add_up_and_cancelled_work_is_given_back() {
+        // Two libraries queued back to back: totals add, nothing resets.
+        prewarm_add(18_934);
+        for _ in 0..1_000 {
+            prewarm_mark_done();
+        }
+        prewarm_add(20_279);
+        assert_eq!(progress(), (1_000, 39_213));
+
+        // The second library's batch is cancelled after 279 items.
+        for _ in 0..(17_934 + 279) {
+            prewarm_mark_done();
+        }
+        prewarm_forfeit(20_000);
+        assert_eq!(progress(), (19_213, 19_213)); // 100%, not stuck
+
+        // Everything finished, so the next batch starts the count fresh.
+        prewarm_add(50);
+        assert_eq!(progress(), (0, 50));
+    }
 }
