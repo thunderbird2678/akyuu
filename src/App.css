@@ -72,6 +72,27 @@
   box-sizing: border-box;
 }
 
+/*
+ * This is an app, not a document: nothing should be text-selectable, or
+ * dragging/double-clicking photos paints the system blue selection highlight
+ * over them. Re-enable for real text inputs only.
+ */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+img {
+  -webkit-user-drag: none;
+}
+
 html,
 body,
 #root {
