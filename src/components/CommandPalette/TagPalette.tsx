@@ -35,14 +35,12 @@ const TagPalette = () => {
   const activeFolderPaths = useAppStore((s) => s.activeFolderPaths);
   const selectedPaths = useAppStore((s) => s.selectedPaths);
   const selectedIndex = useAppStore((s) => s.selectedIndex);
-  const groupRawJpeg = useAppStore((s) => s.groupRawJpeg);
 
   const { targets, tagCounts } = useMemo(() => {
     const visible = selectVisibleImages({
       images,
       filter,
       activeFolderPaths,
-      groupRawJpeg,
     });
     const visibleByPath = new Map(visible.images.map((img) => [img.path, img]));
     /*
@@ -70,14 +68,7 @@ const TagPalette = () => {
       targets: targetImages.map((i) => i.path),
       tagCounts: counts,
     };
-  }, [
-    images,
-    filter,
-    activeFolderPaths,
-    selectedPaths,
-    selectedIndex,
-    groupRawJpeg,
-  ]);
+  }, [images, filter, activeFolderPaths, selectedPaths, selectedIndex]);
 
   const items: PaletteItem[] = tagCatalog.map((tag) => {
     const count = tagCounts.get(tag) ?? 0;

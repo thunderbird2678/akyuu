@@ -29,7 +29,6 @@ export interface PersistedSettings {
   filmstripVisible: boolean;
   filmstripOrientation: FilmstripOrientation;
   filmstripThumbSize: number;
-  groupRawJpeg: boolean;
   statusBarVisible: boolean;
   activeFolderPaths: string[];
   exportSettings: ExportSettings;
@@ -115,14 +114,6 @@ interface AppState {
   scan: ScanState;
   debugOverlayVisible: boolean;
   /*
-   * When true, same-stem RAW + non-RAW pairs collapse to a single tile in
-   * the grid (JPEG-faced) and every metadata write or delete fans out to
-   * all on-disk members. Reads ignore RAW sidecars and trust the JPEG's
-   * as the group's metadata - matches the "always-consistent" contract
-   * the user signed up for by flipping this on.
-   */
-  groupRawJpeg: boolean;
-  /*
    * Bottom status bar visibility. Persisted so a user who hides it stays
    * with it hidden across restarts. hoveredPath is NOT persisted - it's a
    * transient hover signal from the grid, and we don't want the status bar
@@ -181,7 +172,6 @@ interface AppState {
   zoomBy: (factor: number) => void;
   setZoom: (zoom: number) => void;
   resetZoom: () => void;
-  toggleGroupRawJpeg: () => void;
   toggleStatusBar: () => void;
   setHoveredPath: (path: string | null) => void;
   openExportBorders: (paths: string[]) => void;
@@ -261,20 +251,16 @@ export interface VisibleInput {
   images: ImageInfo[];
   filter: FilterState;
   activeFolderPaths: Set<string>;
-  groupRawJpeg: boolean;
 }
 
 /*
  * Collapse BEFORE filtering so rating/tag predicates operate on the JPEG
- * "face" when grouping is on - otherwise a RAW with no rating would be
+ * "face" - otherwise a RAW with no rating would be
  * filtered out while its paired JPEG (which actually holds the rating)
  * never gets a chance to represent the group.
  */
 export const selectVisibleImages = (input: VisibleInput): VisibleSnapshot => {
-  const { images: collapsed } = collapseGroups(
-    input.images,
-    input.groupRawJpeg,
-  );
+  const { images: collapsed } = collapseGroups(input.images);
   let images = applyFilters(collapsed, input.filter);
   if (input.activeFolderPaths.size > 0) {
     images = images.filter((img) =>
@@ -335,7 +321,6 @@ const useAppStore = create<AppState>((set, get) => ({
   zoom: 1,
   scan: emptyScan,
   debugOverlayVisible: false,
-  groupRawJpeg: false,
   statusBarVisible: true,
   hoveredPath: null,
   exportBordersTargets: null,
@@ -363,7 +348,6 @@ const useAppStore = create<AppState>((set, get) => ({
         settings.filmstripThumbSize !== undefined
           ? Math.max(48, Math.min(160, settings.filmstripThumbSize))
           : s.filmstripThumbSize,
-      groupRawJpeg: settings.groupRawJpeg ?? s.groupRawJpeg,
       statusBarVisible: settings.statusBarVisible ?? s.statusBarVisible,
       activeFolderPaths:
         settings.activeFolderPaths !== undefined
@@ -638,7 +622,7 @@ const useAppStore = create<AppState>((set, get) => ({
   deleteSelection: async (paths) => {
     if (paths.length === 0) return;
     const s0 = get();
-    const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
+    const { memberMap } = collapseGroups(s0.images);
     const expanded = expandToMembers(paths, memberMap);
     const doomed = new Set(expanded);
     const snapshot = s0.images.filter((img) => doomed.has(img.path));
@@ -683,7 +667,7 @@ const useAppStore = create<AppState>((set, get) => ({
   bulkUpdateRating: async (rating, paths) => {
     if (paths.length === 0) return;
     const s0 = get();
-    const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
+    const { memberMap } = collapseGroups(s0.images);
     const expanded = expandToMembers(paths, memberMap);
     const pathSet = new Set(expanded);
     markEdited(expanded);
@@ -709,7 +693,7 @@ const useAppStore = create<AppState>((set, get) => ({
   bulkAddTag: async (tag, paths) => {
     if (paths.length === 0 || !tag) return;
     const s0 = get();
-    const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
+    const { memberMap } = collapseGroups(s0.images);
     const expanded = expandToMembers(paths, memberMap);
     const pathSet = new Set(expanded);
     markEdited(expanded);
@@ -744,7 +728,7 @@ const useAppStore = create<AppState>((set, get) => ({
   bulkRemoveTag: async (tag, paths) => {
     if (paths.length === 0 || !tag) return;
     const s0 = get();
-    const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
+    const { memberMap } = collapseGroups(s0.images);
     const expanded = expandToMembers(paths, memberMap);
     const pathSet = new Set(expanded);
     markEdited(expanded);
@@ -808,7 +792,7 @@ const useAppStore = create<AppState>((set, get) => ({
 
   updateImageMetadata: (path, rating, tags) => {
     const s0 = get();
-    const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
+    const { memberMap } = collapseGroups(s0.images);
     const expanded = expandToMembers([path], memberMap);
     const pathSet = new Set(expanded);
     markEdited(expanded);
@@ -834,42 +818,6 @@ const useAppStore = create<AppState>((set, get) => ({
   zoomBy: (factor) => set((s) => ({ zoom: clampZoom(s.zoom * factor) })),
   setZoom: (zoom) => set({ zoom: clampZoom(zoom) }),
   resetZoom: () => set({ zoom: 1 }),
-
-  /*
-   * Flipping the group-mode swaps the visible tile set. Any previously-
-   * selected path that just went from "a tile you can see" to "hidden
-   * inside a group" gets remapped to its group's face so the user's
-   * selection survives the toggle - a raw file selected while grouping
-   * was off becomes the paired JPEG once it's on. selectedIndex targets
-   * the filteredImages array, which is about to be re-derived, so we
-   * reset it to null rather than risk landing on a stale slot.
-   */
-  toggleGroupRawJpeg: () =>
-    set((s) => {
-      const next = !s.groupRawJpeg;
-      const { images: collapsed, memberMap } = collapseGroups(s.images, next);
-      const visibleSet = new Set(collapsed.map((i) => i.path));
-      const nextSel = new Set<string>();
-      for (const p of s.selectedPaths) {
-        if (visibleSet.has(p)) {
-          nextSel.add(p);
-          continue;
-        }
-        const members = memberMap.get(p);
-        const face = members?.find((m) => visibleSet.has(m));
-        if (face) nextSel.add(face);
-      }
-      const anchor =
-        s.selectionAnchor !== null && visibleSet.has(s.selectionAnchor)
-          ? s.selectionAnchor
-          : null;
-      return {
-        groupRawJpeg: next,
-        selectedPaths: nextSel,
-        selectionAnchor: anchor,
-        selectedIndex: null,
-      };
-    }),
 
   toggleStatusBar: () =>
     set((s) => ({ statusBarVisible: !s.statusBarVisible })),

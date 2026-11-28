@@ -1,7 +1,6 @@
 import { useMemo, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Link2, Link2Off } from "lucide-react";
 import type { ImageInfo } from "./types";
 import useAppStore, { rootOverlaps } from "./store/useAppStore";
 import { applyFilters, isFilterActive } from "./utils/filters";
@@ -56,11 +55,9 @@ const App = ({ initialRoots }: AppProps) => {
   const activePalette = useAppStore((s) => s.activePalette);
   const exportBordersTargets = useAppStore((s) => s.exportBordersTargets);
   const scan = useAppStore((s) => s.scan);
-  const groupRawJpeg = useAppStore((s) => s.groupRawJpeg);
   const mergeRootResult = useAppStore((s) => s.mergeRootResult);
   const setSelectedIndex = useAppStore((s) => s.setSelectedIndex);
   const toggleFilterBar = useAppStore((s) => s.toggleFilterBar);
-  const toggleGroupRawJpeg = useAppStore((s) => s.toggleGroupRawJpeg);
   const openPalette = useAppStore((s) => s.openPalette);
   const closePalette = useAppStore((s) => s.closePalette);
   const toggleDebugOverlay = useAppStore((s) => s.toggleDebugOverlay);
@@ -74,12 +71,9 @@ const App = ({ initialRoots }: AppProps) => {
    * just the Thumbnail badge).
    */
   const { displayImages, memberMap } = useMemo(() => {
-    const { images: collapsed, memberMap } = collapseGroups(
-      images,
-      groupRawJpeg,
-    );
+    const { images: collapsed, memberMap } = collapseGroups(images);
     return { displayImages: collapsed, memberMap };
-  }, [images, groupRawJpeg]);
+  }, [images]);
 
   const filteredImages = useMemo(() => {
     const filtered = applyFilters(displayImages, filter);
@@ -167,8 +161,12 @@ const App = ({ initialRoots }: AppProps) => {
          * the on-demand protocol handler covers any thumb that prewarm
          * hasn't reached yet.
          */
+        /*
+         * Faces only: the RAW half of a RAW+JPG pair never gets its own
+         * thumbnail.
+         */
         invoke("prewarm_library", {
-          paths: result.images.map((img) => img.path),
+          paths: collapseGroups(result.images).images.map((img) => img.path),
         }).catch((err) => console.error("prewarm_library failed:", err));
       } catch (err) {
         console.error("load_library failed for", path, err);
@@ -266,23 +264,6 @@ const App = ({ initialRoots }: AppProps) => {
                     `/${displayImages.length}`}{" "}
                   {filteredImages.length === 1 ? "image" : "images"}
                 </span>
-                <Button
-                  variant={groupRawJpeg ? "secondary" : "ghost"}
-                  size="sm"
-                  onClick={toggleGroupRawJpeg}
-                  title={
-                    groupRawJpeg
-                      ? "RAW + JPEG are grouped: writes apply to both"
-                      : "Group RAW + JPEG pairs by filename"
-                  }
-                  className="h-7 px-2"
-                >
-                  {groupRawJpeg ? (
-                    <Link2 className="h-3 w-3" />
-                  ) : (
-                    <Link2Off className="h-3 w-3" />
-                  )}
-                </Button>
                 <Button
                   variant={
                     filterBarVisible || isFilterActive(filter)

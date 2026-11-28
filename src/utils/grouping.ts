@@ -48,9 +48,8 @@ const groupKeyOf = (path: string): string => {
 
 export interface CollapseResult {
   /*
-   * Display-order list. When enabled, each group contributes exactly one
-   * entry - the non-RAW sibling if present, else the first-seen RAW.
-   * When disabled, returns the input unchanged.
+   * Display-order list. Each group contributes exactly one entry - the
+   * non-RAW sibling if present, else the first-seen RAW.
    */
   images: ImageInfo[];
   /*
@@ -62,16 +61,12 @@ export interface CollapseResult {
   memberMap: Map<string, string[]>;
 }
 
-export const collapseGroups = (
-  images: ImageInfo[],
-  enabled: boolean,
-): CollapseResult => {
-  if (!enabled) {
-    const memberMap = new Map<string, string[]>();
-    for (const img of images) memberMap.set(img.path, [img.path]);
-    return { images, memberMap };
-  }
-
+/*
+ * RAW+JPG pairs are always one photo: the JPG is the face (and the only file
+ * with a thumbnail), and every rating/tag/delete fans out to both files.
+ * A RAW without a JPG isn't a supported setup; it just shows as itself.
+ */
+export const collapseGroups = (images: ImageInfo[]): CollapseResult => {
   const byKey = new Map<string, ImageInfo[]>();
   for (const img of images) {
     const k = groupKeyOf(img.path);

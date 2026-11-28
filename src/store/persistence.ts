@@ -63,7 +63,6 @@ export const hydrateSettings = async (): Promise<string[]> => {
       filmstripVisible,
       filmstripOrientation,
       filmstripThumbSize,
-      groupRawJpeg,
       statusBarVisible,
       activeFolderPathsRaw,
       activeFolderPathLegacy,
@@ -78,7 +77,6 @@ export const hydrateSettings = async (): Promise<string[]> => {
         "filmstripOrientation",
       ),
       readKey<number>(store, "filmstripThumbSize"),
-      readKey<boolean>(store, "groupRawJpeg"),
       readKey<boolean>(store, "statusBarVisible"),
       readKey<string[]>(store, "activeFolderPaths"),
       store.get<string | null>("activeFolderPath"),
@@ -102,7 +100,6 @@ export const hydrateSettings = async (): Promise<string[]> => {
       filmstripVisible,
       filmstripOrientation,
       filmstripThumbSize,
-      groupRawJpeg,
       statusBarVisible,
       activeFolderPaths: restoredFolders,
       exportSettings: clampExportSettings(exportSettingsRaw),
@@ -122,7 +119,6 @@ interface PersistedSlice {
   filmstripVisible: boolean;
   filmstripOrientation: PersistedSettings["filmstripOrientation"];
   filmstripThumbSize: number;
-  groupRawJpeg: boolean;
   statusBarVisible: boolean;
   activeFolderPaths: string[];
   exportSettings: ExportSettings;
@@ -137,7 +133,6 @@ const pickPersisted = (
   filmstripVisible: s.filmstripVisible,
   filmstripOrientation: s.filmstripOrientation,
   filmstripThumbSize: s.filmstripThumbSize,
-  groupRawJpeg: s.groupRawJpeg,
   statusBarVisible: s.statusBarVisible,
   activeFolderPaths: [...s.activeFolderPaths].sort(),
   exportSettings: s.exportSettings,
@@ -155,7 +150,6 @@ const sliceEquals = (a: PersistedSlice, b: PersistedSlice) =>
   a.filmstripVisible === b.filmstripVisible &&
   a.filmstripOrientation === b.filmstripOrientation &&
   a.filmstripThumbSize === b.filmstripThumbSize &&
-  a.groupRawJpeg === b.groupRawJpeg &&
   a.statusBarVisible === b.statusBarVisible &&
   exportSettingsEqual(a.exportSettings, b.exportSettings) &&
   a.activeFolderPaths.length === b.activeFolderPaths.length &&
@@ -189,7 +183,6 @@ export const subscribePersisted = (): (() => void) => {
         store.set("filmstripVisible", current.filmstripVisible),
         store.set("filmstripOrientation", current.filmstripOrientation),
         store.set("filmstripThumbSize", current.filmstripThumbSize),
-        store.set("groupRawJpeg", current.groupRawJpeg),
         store.set("statusBarVisible", current.statusBarVisible),
         store.set("activeFolderPaths", current.activeFolderPaths),
         store.set("exportSettings", current.exportSettings),
