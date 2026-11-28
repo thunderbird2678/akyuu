@@ -121,6 +121,8 @@ pub fn scan_blocking(root: &str, app: Option<&AppHandle>) -> ScanResult {
 
     images.sort_by(|a, b| a.path.cmp(&b.path));
     folders.sort();
+    // Drop thumbnails of photos deleted or renamed outside akyuu.
+    crate::thumb_store::sweep_orphans(root, images.iter().map(|i| i.path.as_str()));
     ScanResult { folders, images }
 }
 

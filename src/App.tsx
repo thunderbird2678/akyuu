@@ -20,6 +20,7 @@ import FilterPalette from "./components/CommandPalette/FilterPalette";
 import DebugOverlay from "./components/DebugOverlay";
 import ExportBordersModal from "./components/ExportBordersModal/ExportBordersModal";
 import StatusBar from "./components/StatusBar";
+import ThumbNotices from "./components/ThumbNotices";
 
 interface LoadLibraryResult {
   root: string;
@@ -134,8 +135,12 @@ const App = ({ initialRoots }: AppProps) => {
     return () => window.removeEventListener("keydown", handler);
   }, [activePalette, openPalette, closePalette, toggleDebugOverlay]);
 
+  /*
+   * Resolves true once the root's images are in the store, false if it was
+   * refused or failed to load (e.g. its drive isn't mounted).
+   */
   const addRoot = useCallback(
-    async (path: string) => {
+    async (path: string): Promise<boolean> => {
       const existing = useAppStore.getState().roots;
       if (rootOverlaps(existing, path)) {
         console.warn(
@@ -143,7 +148,7 @@ const App = ({ initialRoots }: AppProps) => {
           path,
           "(conflicts with existing roots)",
         );
-        return;
+        return false;
       }
       try {
         const result = await invoke<LoadLibraryResult>("load_library", {
@@ -168,8 +173,10 @@ const App = ({ initialRoots }: AppProps) => {
         invoke("prewarm_library", {
           paths: collapseGroups(result.images).images.map((img) => img.path),
         }).catch((err) => console.error("prewarm_library failed:", err));
+        return true;
       } catch (err) {
         console.error("load_library failed for", path, err);
+        return false;
       }
     },
     [mergeRootResult],
@@ -193,9 +200,20 @@ const App = ({ initialRoots }: AppProps) => {
   useEffect(() => {
     if (didHydrateRef.current) return;
     didHydrateRef.current = true;
-    for (const root of initialRoots) {
-      addRoot(root);
-    }
+    Promise.all(initialRoots.map(addRoot)).then((loaded) => {
+      /*
+       * One-time move of the previous per-folder .thumbs files into each
+       * library's thumbnail database (<library>/.akyuu/thumbs.db); the
+       * backend deletes the .thumbs folders afterwards and no-ops for
+       * libraries already migrated. Only when EVERY library loaded, so a
+       * half-mounted setup never runs it.
+       */
+      if (loaded.length === 0 || !loaded.every(Boolean)) return;
+      const faces = collapseGroups(useAppStore.getState().images).images;
+      invoke("migrate_legacy_thumbs", {
+        paths: faces.map((img) => img.path),
+      }).catch((err) => console.error("migrate_legacy_thumbs failed:", err));
+    });
   }, [initialRoots, addRoot]);
 
   const hasLibraryUI = roots.length > 0 || initialRoots.length > 0;
@@ -336,6 +354,7 @@ const App = ({ initialRoots }: AppProps) => {
         {activePalette === "filter" && <FilterPalette />}
         {exportBordersTargets !== null && <ExportBordersModal />}
         <ScanModal />
+        <ThumbNotices />
         <DebugOverlay />
       </div>
     </TooltipProvider>

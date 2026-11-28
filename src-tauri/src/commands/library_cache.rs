@@ -105,6 +105,7 @@ pub async fn load_library(
 ) -> Result<LoadLibraryResult, String> {
     let cache_dir = cache.0.clone();
     let snap_path = snapshot_path(&cache_dir, &path);
+    crate::thumb_store::register_root(&path);
 
     if let Some(snap) = load_snapshot(&snap_path, &path) {
         spawn_background_rescan(
@@ -210,6 +211,7 @@ fn spawn_background_rescan(
  */
 #[tauri::command]
 pub fn forget_library(root: String, cache: State<'_, LibraryCacheDir>) {
+    crate::thumb_store::forget_root(&root);
     let path = snapshot_path(&cache.0, &root);
     let _ = fs::remove_file(&path);
 }

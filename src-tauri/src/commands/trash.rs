@@ -56,6 +56,8 @@ pub async fn trash_images(paths: Vec<String>) -> Result<Vec<String>, String> {
             let p = PathBuf::from(&path);
             match ctx.delete(&p) {
                 Ok(()) => {
+                    // Regenerable, so deleted outright rather than trashed.
+                    crate::thumb_store::remove_thumb(&p);
                     let sidecar = sidecar_path(&p);
                     if sidecar.exists() {
                         if let Err(e) = ctx.delete(&sidecar) {

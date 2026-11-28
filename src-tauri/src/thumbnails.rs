@@ -1,14 +1,13 @@
+use crate::raw_embedded;
 use exif::{In, Reader as ExifReader, Tag};
-use image::GenericImage;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
+use image::GenericImage;
 use image::{ColorType, DynamicImage, GrayImage, ImageReader, Rgb, RgbImage};
 use jpeg_decoder::{Decoder as JpegDecoder, PixelFormat};
-use crate::raw_embedded;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::File;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -16,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 use tokio::sync::Semaphore;
 
-use crate::stats;
+use crate::{stats, thumb_store};
 
 /*
  * Single-bucket thumbnails. Grid + filmstrip both render at the same size,
@@ -62,7 +61,7 @@ const PREWARM_PERMITS: usize = 3;
  * path to a byte-copy that skips decode/resize/encode, so cached entries
  * now match the source camera's preview bytes (not our re-encoded version).
  */
-const CACHE_VERSION: u32 = 4;
+pub const CACHE_VERSION: u32 = 4;
 
 /*
  * Initial header read for embedded-preview scanning. 256KB captures:
@@ -92,8 +91,6 @@ const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
  */
 const PREVIEW_MIN_RATIO: f32 = 0.75;
 
-pub struct ThumbCacheDir(pub PathBuf);
-
 static FOREGROUND_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 static PREWARM_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 
@@ -119,16 +116,20 @@ pub fn bump_gen() {
     REQUEST_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Fast-path read. Returns `Some(bytes)` if a cached thumbnail exists, `None` otherwise.
-pub fn try_read_cached(original_path: &Path, cache_dir: &Path) -> Option<Vec<u8>> {
-    let cache_path = cache_path_for(original_path, cache_dir).ok()?;
-    std::fs::read(&cache_path).ok()
+/*
+ * Fast-path read. Returns `Some(bytes)` if a fresh thumbnail exists next to
+ * the photo, `None` otherwise (see thumb_store for layout and freshness).
+ */
+pub fn try_read_cached(original_path: &Path) -> Option<Vec<u8>> {
+    thumb_store::read_fresh(original_path)
 }
 
-pub fn get_or_build_thumbnail(original_path: &Path, cache_dir: &Path) -> Result<Vec<u8>, String> {
-    let cache_path = cache_path_for(original_path, cache_dir)?;
-
-    if let Ok(bytes) = std::fs::read(&cache_path) {
+/*
+ * Build-and-cache. A failed cache write (e.g. read-only folder) never fails
+ * the request - the freshly built bytes are served either way.
+ */
+pub fn get_or_build_thumbnail(original_path: &Path) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = thumb_store::read_fresh(original_path) {
         return Ok(bytes);
     }
 
@@ -145,10 +146,7 @@ pub fn get_or_build_thumbnail(original_path: &Path, cache_dir: &Path) -> Result<
     let bytes = build_thumbnail_bytes(original_path, &mut trace)?;
 
     let write_start = Instant::now();
-    std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
-    let tmp = cache_path.with_extension("jpg.tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &cache_path).map_err(|e| e.to_string())?;
+    thumb_store::write_thumb(original_path, &bytes);
     trace.write_us = write_start.elapsed().as_micros() as u64;
 
     let total = total_start.elapsed();
@@ -157,33 +155,6 @@ pub fn get_or_build_thumbnail(original_path: &Path, cache_dir: &Path) -> Result<
     trace.emit();
 
     Ok(bytes)
-}
-
-/*
- * Exposed wrapper so callers outside this module (drag-start in particular,
- * which needs a real filesystem path to hand to tauri-plugin-drag as the
- * drag-preview icon) can resolve the deterministic cache location without
- * re-hashing the key themselves.
- */
-pub fn cache_path_of(original_path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
-    cache_path_for(original_path, cache_dir)
-}
-
-fn cache_path_for(original_path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
-    let mtime_nanos = std::fs::metadata(original_path)
-        .and_then(|m| m.modified())
-        .map_err(|e| e.to_string())?
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-
-    let mut hasher = DefaultHasher::new();
-    CACHE_VERSION.hash(&mut hasher);
-    original_path.hash(&mut hasher);
-    mtime_nanos.hash(&mut hasher);
-    let key = hasher.finish();
-
-    Ok(cache_dir.join(format!("{key:016x}.jpg")))
 }
 
 fn build_thumbnail_bytes(path: &Path, trace: &mut stats::PhaseTrace) -> Result<Vec<u8>, String> {
@@ -764,11 +735,7 @@ fn decode_preview_base(path: &Path) -> Result<DynamicImage, String> {
     }
 }
 
-fn scaled_content_dims(
-    source_width: u32,
-    source_height: u32,
-    resolution_pct: u8,
-) -> (u32, u32) {
+fn scaled_content_dims(source_width: u32, source_height: u32, resolution_pct: u8) -> (u32, u32) {
     (
         ((source_width as f32 * resolution_pct as f32 / 100.0)
             .round()
@@ -1009,8 +976,7 @@ pub fn compute_export_dimensions(
 ) -> Result<ExportDimensions, String> {
     let border_px = clamp_border_px(border_px);
     let (source_width, source_height) = read_oriented_source_dimensions(path)?;
-    let (scaled_w, scaled_h) =
-        scaled_content_dims(source_width, source_height, resolution_pct);
+    let (scaled_w, scaled_h) = scaled_content_dims(source_width, source_height, resolution_pct);
     Ok(ExportDimensions {
         source_width,
         source_height,
@@ -1070,7 +1036,7 @@ pub fn build_export_preview_jpeg(
  * Each iteration captures `current_gen()`; on mismatch the worker exits,
  * so opening a new library immediately abandons the previous prewarm.
  */
-pub fn spawn_prewarm(paths: Vec<String>, cache_dir: PathBuf) {
+pub fn spawn_prewarm(paths: Vec<String>) {
     if paths.is_empty() {
         return;
     }
@@ -1079,7 +1045,6 @@ pub fn spawn_prewarm(paths: Vec<String>, cache_dir: PathBuf) {
 
     let start_gen = current_gen();
     let paths = Arc::new(paths);
-    let cache_dir = Arc::new(cache_dir);
     let cursor = Arc::new(AtomicUsize::new(0));
     /*
      * Shared worker-count so we know which worker is the last to drain;
@@ -1091,7 +1056,6 @@ pub fn spawn_prewarm(paths: Vec<String>, cache_dir: PathBuf) {
 
     for _ in 0..PREWARM_PERMITS {
         let paths = paths.clone();
-        let cache_dir = cache_dir.clone();
         let cursor = cursor.clone();
         let active = active.clone();
 
@@ -1110,7 +1074,11 @@ pub fn spawn_prewarm(paths: Vec<String>, cache_dir: PathBuf) {
 
                 stats::prewarm_set_current(Some(path_str.clone()));
 
-                if try_read_cached(&path, &cache_dir).is_some() {
+                /*
+                 * Read-only folders have no cache to fill; building their
+                 * thumbs here would just be thrown away.
+                 */
+                if thumb_store::is_unwritable(&path) || try_read_cached(&path).is_some() {
                     stats::prewarm_mark_done();
                     continue;
                 }
@@ -1122,9 +1090,8 @@ pub fn spawn_prewarm(paths: Vec<String>, cache_dir: PathBuf) {
                     break;
                 }
 
-                let cd = (*cache_dir).clone();
                 let _ = tauri::async_runtime::spawn_blocking(move || {
-                    let _ = get_or_build_thumbnail(&path, &cd);
+                    let _ = get_or_build_thumbnail(&path);
                 })
                 .await;
                 stats::prewarm_mark_done();

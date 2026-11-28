@@ -1,25 +1,21 @@
+use crate::raw_embedded;
 use crate::{stats, thumbnails};
 use http::Response;
 use percent_encoding::percent_decode_str;
-use crate::raw_embedded;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub fn register<R: tauri::Runtime>(
-    builder: tauri::Builder<R>,
-    cache_dir: PathBuf,
-) -> tauri::Builder<R> {
+pub fn register<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.register_asynchronous_uri_scheme_protocol(
         "swift-img",
         move |_ctx, request, responder| {
             let uri = request.uri();
             let path = decode_path_from_url(uri.path());
             let wants_thumb = query_has_thumb_flag(uri.query());
-            let cache_dir = cache_dir.clone();
             let birth_gen = thumbnails::current_gen();
 
             tauri::async_runtime::spawn(async move {
                 let result = if wants_thumb {
-                    if let Some(bytes) = thumbnails::try_read_cached(Path::new(&path), &cache_dir) {
+                    if let Some(bytes) = thumbnails::try_read_cached(Path::new(&path)) {
                         stats::record_cache_hit();
                         Ok((bytes, "image/jpeg"))
                     } else {
@@ -29,13 +25,9 @@ pub fn register<R: tauri::Runtime>(
                             Err("cancelled".to_string())
                         } else {
                             let task_path = path.clone();
-                            let task_cache = cache_dir.clone();
                             let join = tauri::async_runtime::spawn_blocking(move || {
-                                thumbnails::get_or_build_thumbnail(
-                                    Path::new(&task_path),
-                                    &task_cache,
-                                )
-                                .map(|bytes| (bytes, "image/jpeg"))
+                                thumbnails::get_or_build_thumbnail(Path::new(&task_path))
+                                    .map(|bytes| (bytes, "image/jpeg"))
                             })
                             .await;
                             match join {

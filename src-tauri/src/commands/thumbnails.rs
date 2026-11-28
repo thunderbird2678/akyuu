@@ -1,9 +1,8 @@
 use crate::stats;
-use crate::thumbnails::{self, ThumbCacheDir};
+use crate::{thumb_store, thumbnails};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use tauri::State;
 
 #[tauri::command]
 pub fn cancel_pending_thumbnails() {
@@ -11,27 +10,18 @@ pub fn cancel_pending_thumbnails() {
 }
 
 /*
- * Resolve the on-disk path of a cached thumbnail for drag-icon purposes.
- * If the cache file isn't present we build it synchronously (off the UI
- * thread via spawn_blocking), because the drag plugin requires a real
- * filesystem path - handing it a missing path produces an invisible drag
- * preview on macOS. Prewarm normally means this is a no-op read, but on
- * a very fresh library scan the user might drag before prewarm gets to
- * every photo.
+ * A real file path for the drag-preview icon. Thumbnails live inside a
+ * database, so the drag plugin gets a copy written to a local scratch dir
+ * (see thumb_store::drag_icon_file). On failure the frontend falls back to
+ * using the original photo as the icon.
  */
 #[tauri::command]
-pub async fn get_thumb_path(
-    path: String,
-    cache: State<'_, ThumbCacheDir>,
-) -> Result<String, String> {
-    let cache_dir = cache.0.clone();
+pub async fn get_thumb_path(path: String) -> Result<String, String> {
     let original = PathBuf::from(&path);
     tauri::async_runtime::spawn_blocking(move || {
-        let cache_path = thumbnails::cache_path_of(&original, &cache_dir)?;
-        if !cache_path.exists() {
-            let _ = thumbnails::get_or_build_thumbnail(&original, &cache_dir)?;
-        }
-        Ok(cache_path.to_string_lossy().to_string())
+        let bytes = thumbnails::get_or_build_thumbnail(&original)?;
+        let icon = thumb_store::drag_icon_file(&original, &bytes)?;
+        Ok(icon.to_string_lossy().into_owned())
     })
     .await
     .map_err(|e| format!("join error: {e}"))?
@@ -40,13 +30,27 @@ pub async fn get_thumb_path(
 /*
  * Fired once per library scan. We pre-generate thumbnails in the
  * background so subsequent scrolls hit the disk cache instead of paying
- * decode cost. The worker pool lives inside thumbnails.rs and uses a
- * dedicated prewarm semaphore - isolated from foreground so it can
- * neither starve nor be starved by user scroll traffic.
+ * decode cost. Callers pass photo faces only (the JPG of a RAW+JPG pair).
  */
 #[tauri::command]
-pub fn prewarm_library(paths: Vec<String>, cache: State<'_, ThumbCacheDir>) {
-    thumbnails::spawn_prewarm(paths, cache.0.clone());
+pub fn prewarm_library(paths: Vec<String>) {
+    thumbnails::spawn_prewarm(paths);
+}
+
+/* Library roots whose thumbnails can't be cached (read-only). */
+#[tauri::command]
+pub fn get_readonly_thumb_folders() -> Vec<String> {
+    thumb_store::unwritable_folders()
+}
+
+/*
+ * One-time move of the previous per-folder .thumbs layout into each
+ * library's thumbnail database. No-op for libraries already migrated.
+ * Progress arrives as thumb-migrate-progress / thumb-migrate-complete.
+ */
+#[tauri::command]
+pub fn migrate_legacy_thumbs(paths: Vec<String>) {
+    thumb_store::migrate_legacy(paths);
 }
 
 #[derive(Serialize)]

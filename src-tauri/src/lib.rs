@@ -4,6 +4,7 @@ mod queue;
 mod raw_embedded;
 mod stats;
 mod theme_watcher;
+mod thumb_store;
 mod thumbnails;
 
 use commands::exif::get_exif;
@@ -16,18 +17,23 @@ use commands::metadata::update_image_metadata;
 use commands::reveal::reveal_in_finder;
 use commands::theme::get_palette;
 use commands::thumbnails::{
-    cancel_pending_thumbnails, get_thumb_path, get_thumb_stats, prewarm_library,
+    cancel_pending_thumbnails, get_readonly_thumb_folders, get_thumb_path, get_thumb_stats,
+    migrate_legacy_thumbs, prewarm_library,
 };
 use commands::trash::trash_images;
 use queue::WriteQueue;
 use std::path::PathBuf;
-use thumbnails::ThumbCacheDir;
 
-fn resolve_thumb_cache_dir() -> PathBuf {
+/*
+ * Thumbnails live in a database inside each library (see thumb_store); the
+ * only local thumbnail files are drag-icon copies, kept here and cleared on
+ * every launch.
+ */
+fn resolve_drag_icon_dir() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("akyuu")
-        .join("thumbs")
+        .join("drag-icons")
 }
 
 fn resolve_library_cache_dir() -> PathBuf {
@@ -40,12 +46,11 @@ fn resolve_library_cache_dir() -> PathBuf {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (tx, rx) = tokio::sync::mpsc::channel(256);
-    let thumb_cache_dir = resolve_thumb_cache_dir();
+    thumb_store::init(resolve_drag_icon_dir());
     let library_cache_dir = resolve_library_cache_dir();
 
-    protocol::register(tauri::Builder::default(), thumb_cache_dir.clone())
+    protocol::register(tauri::Builder::default())
         .manage(WriteQueue(tx))
-        .manage(ThumbCacheDir(thumb_cache_dir))
         .manage(LibraryCacheDir(library_cache_dir))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_drag::init())
@@ -56,6 +61,7 @@ pub fn run() {
             stats::spawn_periodic_dumper();
             tauri::async_runtime::spawn(queue::run_writer(rx));
             theme_watcher::spawn(app.handle().clone());
+            thumb_store::attach_app(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -68,6 +74,8 @@ pub fn run() {
             prewarm_library,
             get_thumb_stats,
             get_thumb_path,
+            get_readonly_thumb_folders,
+            migrate_legacy_thumbs,
             get_palette,
             trash_images,
             reveal_in_finder,
