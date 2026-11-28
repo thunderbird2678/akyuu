@@ -60,8 +60,10 @@ const PREWARM_PERMITS: usize = 3;
  * way that makes old cache entries incorrect. v4 switches the preview-hit
  * path to a byte-copy that skips decode/resize/encode, so cached entries
  * now match the source camera's preview bytes (not our re-encoded version).
+ * v5 crops letterboxed previews (Fuji pads its 4:3 preview with black bars
+ * around a 3:2 photo) to the photo's real aspect ratio.
  */
-pub const CACHE_VERSION: u32 = 4;
+pub const CACHE_VERSION: u32 = 5;
 
 /*
  * Initial header read for embedded-preview scanning. 256KB captures:
@@ -190,8 +192,11 @@ fn build_jpeg_thumb(path: &Path, trace: &mut stats::PhaseTrace) -> Result<Vec<u8
         stats::record_preview_hit();
 
         let needs_resize = preview.dims.0.max(preview.dims.1) > MAX_COPY_DIM;
+        let letterbox = preview
+            .main_dims
+            .and_then(|main| letterbox_crop(preview.dims, main));
 
-        if preview.orientation == 1 && !needs_resize {
+        if preview.orientation == 1 && !needs_resize && letterbox.is_none() {
             /*
              * Pure byte-copy. Preview is a valid JPEG from the camera in
              * the right orientation and a sane size - there is literally
@@ -209,9 +214,15 @@ fn build_jpeg_thumb(path: &Path, trace: &mut stats::PhaseTrace) -> Result<Vec<u8
             "jpeg-rotate"
         };
 
-        let img = ImageReader::with_format(Cursor::new(&preview.bytes), image::ImageFormat::Jpeg)
-            .decode()
-            .map_err(|e| e.to_string())?;
+        let mut img =
+            ImageReader::with_format(Cursor::new(&preview.bytes), image::ImageFormat::Jpeg)
+                .decode()
+                .map_err(|e| e.to_string())?;
+
+        if let Some(rect) = letterbox.filter(|r| bars_are_black(&img, *r)) {
+            trace.source_kind = "jpeg-crop";
+            img = img.crop_imm(rect.0, rect.1, rect.2, rect.3);
+        }
 
         return build_from_dynimg(img, preview.orientation, trace, needs_resize);
     }
@@ -308,6 +319,8 @@ struct ExtractedPreview {
     bytes: Vec<u8>,
     dims: (u32, u32),
     orientation: u32,
+    /* The full-size image's dimensions (its SOF), when found in the header. */
+    main_dims: Option<(u32, u32)>,
 }
 
 /*
@@ -321,6 +334,60 @@ struct ExtractedPreview {
  * entropy-coded 0xFF bytes are always followed by 0x00, so FFD9 can only
  * appear at real marker boundaries inside the embedded image's scan data.
  */
+/*
+ * Cameras pad their embedded preview to a fixed shape: Fuji stores a 4:3
+ * (640x480) preview with black bars above and below a 3:2 photo, or beside
+ * a portrait one. Copying that preview verbatim put the bars in the grid.
+ *
+ * Returns the (x, y, w, h) region of the preview holding the actual photo
+ * when its aspect ratio differs from the full-size image's by more than 1%.
+ * Both dimension pairs are in stored (pre-rotation) orientation, so they
+ * compare directly.
+ */
+fn letterbox_crop(preview: (u32, u32), main: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let (pw, ph) = (preview.0 as f64, preview.1 as f64);
+    let target = main.0 as f64 / main.1 as f64;
+    if pw <= 0.0 || ph <= 0.0 || ((pw / ph) - target).abs() / target < 0.01 {
+        return None;
+    }
+    if pw / ph < target {
+        // Preview is taller than the photo: bars top and bottom.
+        let h = (pw / target).round() as u32;
+        Some((0, (preview.1 - h) / 2, preview.0, h))
+    } else {
+        // Preview is wider than the photo: bars left and right.
+        let w = (ph * target).round() as u32;
+        Some(((preview.0 - w) / 2, 0, w, preview.1))
+    }
+}
+
+/*
+ * Only crop what is actually padding. If the bands outside `keep` aren't
+ * near-black, the preview is a real (differently framed) picture and is
+ * left alone rather than losing content. A couple of rows/columns next to
+ * the photo are skipped: JPEG ringing bleeds a little brightness into them.
+ */
+fn bars_are_black(img: &DynamicImage, keep: (u32, u32, u32, u32)) -> bool {
+    const EDGE_SKIP: u32 = 3;
+    const MAX_MEAN_LUMA: f64 = 10.0;
+    let luma = img.to_luma8();
+    let (w, h) = luma.dimensions();
+    let (kx, ky, kw, kh) = keep;
+    let (mut sum, mut n) = (0u64, 0u64);
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            let inside_x = x + EDGE_SKIP >= kx && x < kx + kw + EDGE_SKIP;
+            let inside_y = y + EDGE_SKIP >= ky && y < ky + kh + EDGE_SKIP;
+            if inside_x && inside_y {
+                continue;
+            }
+            sum += luma.get_pixel(x, y).0[0] as u64;
+            n += 1;
+        }
+    }
+    n > 0 && (sum as f64 / n as f64) <= MAX_MEAN_LUMA
+}
+
 fn extract_embedded_preview(path: &Path) -> Option<ExtractedPreview> {
     let mut file = File::open(path).ok()?;
 
@@ -334,6 +401,7 @@ fn extract_embedded_preview(path: &Path) -> Option<ExtractedPreview> {
 
     let mut orientation: u32 = 1;
     let mut best: Option<(Vec<u8>, (u32, u32))> = None;
+    let mut main_dims: Option<(u32, u32)> = None;
 
     let mut i = 2;
     while i + 4 <= header.len() {
@@ -367,6 +435,18 @@ fn extract_embedded_preview(path: &Path) -> Option<ExtractedPreview> {
             scan_segment_for_preview(&mut file, &header, payload_start, payload_end, &mut best);
         }
 
+        // SOF0-15 (minus DHT/JPG/DAC, which share the range): main image size.
+        if (0xC0..=0xCF).contains(&marker)
+            && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
+            && payload_end - payload_start >= 5
+        {
+            let h = u16::from_be_bytes([header[payload_start + 1], header[payload_start + 2]]);
+            let w = u16::from_be_bytes([header[payload_start + 3], header[payload_start + 4]]);
+            if w > 0 && h > 0 {
+                main_dims = Some((w as u32, h as u32));
+            }
+        }
+
         i = payload_end;
     }
 
@@ -380,6 +460,7 @@ fn extract_embedded_preview(path: &Path) -> Option<ExtractedPreview> {
         bytes,
         dims,
         orientation,
+        main_dims,
     })
 }
 
@@ -1125,5 +1206,36 @@ pub fn spawn_prewarm(paths: Vec<String>) {
                 stats::prewarm_forfeit(paths.len().saturating_sub(finished) as u64);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod letterbox_tests {
+    use super::*;
+
+    #[test]
+    fn crops_fuji_4_3_preview_to_3_2_photo() {
+        // Landscape: 640x480 preview of a 6240x4160 photo -> bars top/bottom.
+        assert_eq!(letterbox_crop((640, 480), (6240, 4160)), Some((0, 26, 640, 427)));
+        // Portrait (stored rotated the same way): bars left/right.
+        assert_eq!(letterbox_crop((480, 640), (4160, 6240)), Some((26, 0, 427, 640)));
+        // Same shape (within 1%): nothing to crop.
+        assert_eq!(letterbox_crop((640, 427), (6240, 4160)), None);
+    }
+
+    #[test]
+    fn only_crops_when_the_bands_are_actually_black() {
+        let keep = (0, 26, 640, 427);
+        let mut padded = RgbImage::from_pixel(640, 480, Rgb([0, 0, 0]));
+        for y in 26..453 {
+            for x in 0..640 {
+                padded.put_pixel(x, y, Rgb([200, 180, 160]));
+            }
+        }
+        assert!(bars_are_black(&DynamicImage::ImageRgb8(padded), keep));
+
+        // A real picture that just happens to be 4:3: keep everything.
+        let photo = RgbImage::from_pixel(640, 480, Rgb([120, 140, 90]));
+        assert!(!bars_are_black(&DynamicImage::ImageRgb8(photo), keep));
     }
 }
