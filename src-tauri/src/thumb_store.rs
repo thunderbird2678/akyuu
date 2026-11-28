@@ -118,17 +118,32 @@ fn warn_readonly(root: &Path, why: &str) {
     );
 }
 
-fn open_store(root: &Path) -> Result<LibStore, String> {
-    let dir = root.join(STORE_DIR);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // A leading dot doesn't hide anything on Windows; the attribute does.
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("attrib")
-            .arg("+h")
-            .arg(&dir)
-            .status();
+/*
+ * <library>/.akyuu - akyuu's per-library data folder on the photo drive
+ * (thumbnail database, library scan snapshot). Created on demand.
+ */
+pub fn store_dir(root: &Path) -> PathBuf {
+    root.join(STORE_DIR)
+}
+
+pub fn ensure_store_dir(root: &Path) -> std::io::Result<PathBuf> {
+    let dir = store_dir(root);
+    if !dir.is_dir() {
+        fs::create_dir_all(&dir)?;
+        // A leading dot doesn't hide anything on Windows; the attribute does.
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(&dir)
+                .status();
+        }
     }
+    Ok(dir)
+}
+
+fn open_store(root: &Path) -> Result<LibStore, String> {
+    let dir = ensure_store_dir(root).map_err(|e| e.to_string())?;
 
     let conn = Connection::open(dir.join(DB_FILE)).map_err(|e| e.to_string())?;
     /*
