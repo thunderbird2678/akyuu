@@ -296,6 +296,18 @@ export const selectBulkTargets = (state: AppState): string[] => {
   return visible.filter((p) => sel.has(p));
 };
 
+/*
+ * Paths whose metadata we wrote locally, with the time of the write. Lets a
+ * background rescan that raced an unflushed sidecar write (the Rust queue
+ * debounces 300ms) avoid clobbering the user's newer in-memory value.
+ */
+const recentEdits = new Map<string, number>();
+const RECENT_EDIT_WINDOW_MS = 3000;
+const markEdited = (paths: Iterable<string>) => {
+  const now = Date.now();
+  for (const p of paths) recentEdits.set(p, now);
+};
+
 const clearGridOnFolderChange = {
   selectedIndex: null as number | null,
   selectedPaths: new Set<string>(),
@@ -403,10 +415,24 @@ const useAppStore = create<AppState>((set, get) => ({
       const { rest: imagesRest } = partitionByRoot(s.images, root);
       const { rest: foldersRest } = partitionByRoot(s.folders, root);
 
+      /*
+       * The rescan is the source of truth (it just read the sidecars), and
+       * the cached snapshot we booted from can be stale - ratings written
+       * since the snapshot was saved only exist in the sidecars. Previously
+       * we kept the existing in-memory entry here, which meant the stale
+       * cached rating always beat the fresh one until the NEXT launch. We
+       * only keep local state for paths edited in the last few seconds,
+       * whose sidecar write may not have flushed before the rescan read it.
+       */
+      const now = Date.now();
       const existingByPath = new Map(s.images.map((img) => [img.path, img]));
-      const nextUnderRoot = result.images.map(
-        (incoming) => existingByPath.get(incoming.path) ?? incoming,
-      );
+      const nextUnderRoot = result.images.map((incoming) => {
+        const editedAt = recentEdits.get(incoming.path);
+        if (editedAt !== undefined && now - editedAt < RECENT_EDIT_WINDOW_MS) {
+          return existingByPath.get(incoming.path) ?? incoming;
+        }
+        return incoming;
+      });
       const freshTags = result.images.flatMap((img) => img.tags ?? []);
 
       return {
@@ -660,6 +686,7 @@ const useAppStore = create<AppState>((set, get) => ({
     const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
     const expanded = expandToMembers(paths, memberMap);
     const pathSet = new Set(expanded);
+    markEdited(expanded);
     const currentById = new Map(
       s0.images.map((img) => [img.path, img.tags ?? []] as const),
     );
@@ -685,6 +712,7 @@ const useAppStore = create<AppState>((set, get) => ({
     const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
     const expanded = expandToMembers(paths, memberMap);
     const pathSet = new Set(expanded);
+    markEdited(expanded);
     const nextTagsByPath = new Map<string, string[]>();
     set((s) => ({
       images: s.images.map((img) => {
@@ -719,6 +747,7 @@ const useAppStore = create<AppState>((set, get) => ({
     const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
     const expanded = expandToMembers(paths, memberMap);
     const pathSet = new Set(expanded);
+    markEdited(expanded);
     const nextTagsByPath = new Map<string, string[]>();
     set((s) => ({
       images: s.images.map((img) => {
@@ -782,6 +811,7 @@ const useAppStore = create<AppState>((set, get) => ({
     const { memberMap } = collapseGroups(s0.images, s0.groupRawJpeg);
     const expanded = expandToMembers([path], memberMap);
     const pathSet = new Set(expanded);
+    markEdited(expanded);
     set((s) => ({
       images: s.images.map((img) =>
         pathSet.has(img.path) ? { ...img, rating, tags } : img,
