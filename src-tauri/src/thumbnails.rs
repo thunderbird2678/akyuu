@@ -1124,8 +1124,13 @@ pub fn build_export_preview_jpeg(
  * always has its full worker count guaranteed even when the user is
  * hammer-scrolling.
  *
- * Each iteration captures `current_gen()`; on mismatch the worker exits,
- * so opening a new library immediately abandons the previous prewarm.
+ * Prewarm deliberately ignores the request generation. Folder switches
+ * bump it to cancel stale ON-SCREEN requests, and prewarm used to exit on
+ * a bump too - but nothing restarted it, so one sidebar click left the rest
+ * of the library unwarmed until relaunch (and after a cache-version bump,
+ * ~27k of 39k thumbnails stuck on the old version). Its separate, smaller
+ * semaphore already keeps it out of the foreground's way. Photos whose
+ * library was removed mid-run are skipped instead.
  */
 pub fn spawn_prewarm(paths: Vec<String>) {
     if paths.is_empty() {
@@ -1134,7 +1139,6 @@ pub fn spawn_prewarm(paths: Vec<String>) {
 
     stats::prewarm_add(paths.len() as u64);
 
-    let start_gen = current_gen();
     let paths = Arc::new(paths);
     let cursor = Arc::new(AtomicUsize::new(0));
     /* Items this batch finished; the rest are forfeited if it's cancelled. */
@@ -1155,9 +1159,6 @@ pub fn spawn_prewarm(paths: Vec<String>) {
 
         tauri::async_runtime::spawn(async move {
             loop {
-                if current_gen() != start_gen {
-                    break;
-                }
                 let idx = cursor.fetch_add(1, Ordering::Relaxed);
                 if idx >= paths.len() {
                     break;
@@ -1172,7 +1173,10 @@ pub fn spawn_prewarm(paths: Vec<String>) {
                  * Read-only folders have no cache to fill; building their
                  * thumbs here would just be thrown away.
                  */
-                if thumb_store::is_unwritable(&path) || try_read_cached(&path).is_some() {
+                if !thumb_store::is_tracked(&path)
+                    || thumb_store::is_unwritable(&path)
+                    || try_read_cached(&path).is_some()
+                {
                     stats::prewarm_mark_done();
                     batch_done.fetch_add(1, Ordering::Relaxed);
                     continue;
@@ -1181,9 +1185,6 @@ pub fn spawn_prewarm(paths: Vec<String>) {
                 let Some(_permit) = prewarm_semaphore().acquire().await.ok() else {
                     break;
                 };
-                if current_gen() != start_gen {
-                    break;
-                }
 
                 let _ = tauri::async_runtime::spawn_blocking(move || {
                     /*

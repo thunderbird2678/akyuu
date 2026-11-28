@@ -248,6 +248,11 @@ fn store_for(original: &Path) -> Option<(Arc<LibStore>, String)> {
     Some((store?, rel_key(&root, original)?))
 }
 
+/// Whether `original` belongs to a currently loaded library.
+pub fn is_tracked(original: &Path) -> bool {
+    lookup(original).is_some()
+}
+
 pub fn is_unwritable(original: &Path) -> bool {
     matches!(lookup(original), Some((_, None)))
 }
