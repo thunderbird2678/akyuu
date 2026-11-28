@@ -1101,7 +1101,14 @@ pub fn spawn_prewarm(paths: Vec<String>) {
                 }
 
                 let _ = tauri::async_runtime::spawn_blocking(move || {
-                    let _ = get_or_build_thumbnail(&path);
+                    /*
+                     * Count failures like the on-screen path does; silently
+                     * dropping them hid 154 unreadable RAFs behind "0 err".
+                     */
+                    if let Err(e) = get_or_build_thumbnail(&path) {
+                        stats::record_error();
+                        eprintln!("[prewarm] {} failed: {e}", path.display());
+                    }
                 })
                 .await;
                 stats::prewarm_mark_done();
