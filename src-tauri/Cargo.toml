@@ -31,3 +31,9 @@ dirs = "5"
 notify = "6"
 trash = "5"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+
+# Optimise dependencies (image decoding/encoding, SQLite, EXIF) even in dev
+# builds. Unoptimised, `tauri dev` spent ~300ms per thumbnail; akyuu's own
+# crate stays at the dev default so its rebuilds stay fast.
+[profile.dev.package."*"]
+opt-level = 3
