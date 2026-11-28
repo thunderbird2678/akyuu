@@ -34,6 +34,7 @@ const TagPalette = () => {
   const filter = useAppStore((s) => s.filter);
   const activeFolderPaths = useAppStore((s) => s.activeFolderPaths);
   const selectedPaths = useAppStore((s) => s.selectedPaths);
+  const selectedIndex = useAppStore((s) => s.selectedIndex);
   const groupRawJpeg = useAppStore((s) => s.groupRawJpeg);
 
   const { targets, tagCounts } = useMemo(() => {
@@ -44,11 +45,21 @@ const TagPalette = () => {
       groupRawJpeg,
     });
     const visibleByPath = new Map(visible.images.map((img) => [img.path, img]));
-    const targetImages = [...selectedPaths]
-      .map((p) => visibleByPath.get(p))
-      .filter(
-        (img): img is (typeof visible.images)[number] => img !== undefined,
-      );
+    /*
+     * While the viewer is open the target is the photo being viewed. The
+     * viewer's arrow/filmstrip nav only moves selectedIndex (it deliberately
+     * doesn't touch selectedPaths), so selectedPaths is stale there - it
+     * still holds whatever was selected in the grid before opening.
+     */
+    const viewed =
+      selectedIndex !== null ? visible.images[selectedIndex] : undefined;
+    const targetImages = viewed
+      ? [viewed]
+      : [...selectedPaths]
+          .map((p) => visibleByPath.get(p))
+          .filter(
+            (img): img is (typeof visible.images)[number] => img !== undefined,
+          );
     const counts = new Map<string, number>();
     for (const img of targetImages) {
       for (const tag of img.tags ?? []) {
@@ -59,7 +70,14 @@ const TagPalette = () => {
       targets: targetImages.map((i) => i.path),
       tagCounts: counts,
     };
-  }, [images, filter, activeFolderPaths, selectedPaths, groupRawJpeg]);
+  }, [
+    images,
+    filter,
+    activeFolderPaths,
+    selectedPaths,
+    selectedIndex,
+    groupRawJpeg,
+  ]);
 
   const items: PaletteItem[] = tagCatalog.map((tag) => {
     const count = tagCounts.get(tag) ?? 0;
