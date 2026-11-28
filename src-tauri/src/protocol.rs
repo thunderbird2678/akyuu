@@ -127,7 +127,6 @@ fn serve_image(path: &str) -> Result<(Vec<u8>, &'static str), String> {
 }
 
 fn extract_raw_thumbnail(path: &str) -> Result<(Vec<u8>, &'static str), String> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let jpeg = raw_embedded::extract_embedded_jpeg_bytes(&data)?;
+    let jpeg = raw_embedded::read_embedded_jpeg(Path::new(path))?;
     Ok((jpeg, "image/jpeg"))
 }

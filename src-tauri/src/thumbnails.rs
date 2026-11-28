@@ -550,8 +550,7 @@ fn parse_tiff_orientation(tiff: &[u8]) -> Option<u32> {
 }
 
 fn decode_raw_embedded(path: &Path) -> Result<DynamicImage, String> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let jpeg = raw_embedded::extract_embedded_jpeg_bytes(&data)?;
+    let jpeg = raw_embedded::read_embedded_jpeg(path)?;
     ImageReader::with_format(Cursor::new(jpeg), image::ImageFormat::Jpeg)
         .decode()
         .map_err(|e| e.to_string())
@@ -565,16 +564,27 @@ fn decode_raw_embedded(path: &Path) -> Result<DynamicImage, String> {
  * pulls orientation from the same 256KB buffer it already read.
  */
 fn read_exif_orientation(path: &Path) -> u32 {
-    let Ok(file) = File::open(path) else {
-        return 1;
-    };
-    let mut reader = BufReader::new(file);
-    let Ok(exif) = ExifReader::new().read_from_container(&mut reader) else {
-        return 1;
-    };
-    exif.get_field(Tag::Orientation, In::PRIMARY)
-        .and_then(|f| f.value.get_uint(0))
-        .unwrap_or(1)
+    let from_file = File::open(path).ok().and_then(|file| {
+        ExifReader::new()
+            .read_from_container(&mut BufReader::new(file))
+            .ok()
+    });
+    /*
+     * Containers the exif crate can't parse (Fuji RAF) carry the same EXIF
+     * inside their embedded JPEG preview; its first 128KB holds the APP1
+     * block.
+     */
+    let exif = from_file.or_else(|| {
+        let head = raw_embedded::read_embedded_jpeg_head(path, 128 * 1024).ok()?;
+        ExifReader::new()
+            .read_from_container(&mut Cursor::new(head))
+            .ok()
+    });
+    exif.and_then(|e| {
+        e.get_field(Tag::Orientation, In::PRIMARY)
+            .and_then(|f| f.value.get_uint(0))
+    })
+    .unwrap_or(1)
 }
 
 fn apply_orientation_transform(img: DynamicImage, orientation: u32) -> DynamicImage {
