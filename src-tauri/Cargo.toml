@@ -37,3 +37,7 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 # crate stays at the dev default so its rebuilds stay fast.
 [profile.dev.package."*"]
 opt-level = 3
+
+# Keep line numbers in backtraces but skip full debug info; cuts target/debug size a lot.
+[profile.dev]
+debug = "line-tables-only"
