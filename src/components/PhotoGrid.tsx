@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import type { ImageInfo } from "../types";
 import useAppStore, {
   DEFAULT_COLS,
+  selectArrowScope,
   selectDialogOpen,
 } from "../store/useAppStore";
 import GridCell from "./PhotoGrid/GridCell";
@@ -323,6 +324,8 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
         e.key === "ArrowDown"
       ) {
         if (orderedPaths.length === 0) return;
+        // A selected folder with no selected photos: the sidebar owns arrows.
+        if (selectArrowScope(useAppStore.getState()) !== "grid") return;
         // Leave caret movement alone in text fields (e.g. the filter bar).
         const t = e.target as HTMLElement | null;
         if (

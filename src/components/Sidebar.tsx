@@ -1,10 +1,13 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { FolderPlus, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
-import useAppStore from "../store/useAppStore";
+import useAppStore, {
+  selectArrowScope,
+  selectDialogOpen,
+} from "../store/useAppStore";
 import {
   buildTree,
   flattenFolderPaths,
@@ -70,6 +73,67 @@ const Sidebar = ({ filteredImages, onAddLibrary }: SidebarProps) => {
     [trees],
   );
 
+  /*
+   * Up/Down walk the folder list while a folder is selected and no photos
+   * are (see selectArrowScope; PhotoGrid yields the arrows in that case).
+   * Left/Right are swallowed so they don't fall through to anything else.
+   * Rows are read from the DOM rather than orderedFolderPaths because
+   * collapsed subtrees are unmounted: the rendered order is exactly the
+   * visible order, so arrows never step into a folder you can't see.
+   */
+  const treeRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.key !== "ArrowUp" &&
+        e.key !== "ArrowDown" &&
+        e.key !== "ArrowLeft" &&
+        e.key !== "ArrowRight"
+      )
+        return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const state = useAppStore.getState();
+      if (state.activePalette !== null) return;
+      if (selectDialogOpen(state)) return;
+      if (state.selectedIndex !== null) return;
+      if (selectArrowScope(state) !== "sidebar") return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.isContentEditable)
+      )
+        return;
+
+      e.preventDefault();
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") return;
+
+      const rows = Array.from(
+        treeRef.current?.querySelectorAll<HTMLElement>("[data-folder-path]") ??
+          [],
+      );
+      if (rows.length === 0) return;
+      const paths = rows.map((r) => r.dataset.folderPath!);
+      const { folderSelectionAnchor: anchor, activeFolderPaths: active } =
+        state;
+      let from = anchor !== null ? paths.indexOf(anchor) : -1;
+      if (from === -1) from = paths.findIndex((p) => active.has(p));
+      if (from === -1) return;
+
+      const to = from + (e.key === "ArrowUp" ? -1 : 1);
+      if (to < 0 || to >= paths.length) return;
+      clickFolder(
+        paths[to],
+        { shift: false, meta: false, ctrl: false },
+        orderedFolderPaths,
+      );
+      rows[to].scrollIntoView({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [clickFolder, orderedFolderPaths]);
+
   const handleFolderSelect = (path: string, e: React.MouseEvent) => {
     clickFolder(
       path,
@@ -126,7 +190,7 @@ const Sidebar = ({ filteredImages, onAddLibrary }: SidebarProps) => {
       <Separator />
       <ScrollArea className="flex-1">
         {trees.length > 0 ? (
-          <div className="flex flex-col gap-1 py-1 pr-1">
+          <div ref={treeRef} className="flex flex-col gap-1 py-1 pr-1">
             {trees.map(({ root, tree }) => (
               <div key={root} className="group/root">
                 <div className="flex items-center gap-1 px-1.5 pt-2 pb-0.5">

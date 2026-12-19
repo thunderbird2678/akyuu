@@ -401,6 +401,20 @@ export const selectDialogOpen = (state: AppState): boolean =>
   state.pendingPurge !== null ||
   state.restoreSession !== null;
 
+/*
+ * Which pane the arrow keys drive. Photos win whenever any are selected.
+ * Otherwise a selected folder hands the arrows to the sidebar (Up/Down walk
+ * the folder list, Left/Right do nothing). Clicking a folder already clears
+ * the photo selection, so "last thing clicked" falls out of this naturally.
+ * A collapsed sidebar has no rows to walk, so the grid keeps the arrows.
+ */
+export const selectArrowScope = (state: AppState): "grid" | "sidebar" =>
+  state.selectedPaths.size === 0 &&
+  state.activeFolderPaths.size > 0 &&
+  !state.sidebarCollapsed
+    ? "sidebar"
+    : "grid";
+
 export const selectBulkTargets = (state: AppState): string[] => {
   const visible = selectVisibleImages(state).paths;
   if (state.selectedPaths.size === 0) return [];

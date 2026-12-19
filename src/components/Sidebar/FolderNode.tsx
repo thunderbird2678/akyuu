@@ -39,6 +39,7 @@ const FolderNode = ({
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <div
+        data-folder-path={node.path}
         onClick={handleSelect}
         className={cn(
           "group flex items-center gap-1 rounded-sm px-1.5 py-1 text-sm cursor-default transition-colors",
