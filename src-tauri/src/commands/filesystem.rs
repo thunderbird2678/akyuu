@@ -234,3 +234,67 @@ fn parse_xmp(content: &str) -> (Option<u8>, Vec<String>) {
 
     (rating, tags)
 }
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherFile {
+    pub path: String,
+    pub size: u64,
+    /// Last-modified time in ms since the Unix epoch, if the OS reports one.
+    pub modified_ms: Option<u64>,
+}
+
+/*
+ * Files under the given folders that akyuu doesn't treat as photos: stray
+ * videos, audio, documents and so on. Read-only listing for the "Other
+ * files" section under the grid. Walks recursively to match the grid, which
+ * shows everything under a selected folder. XMP sidecars are skipped since
+ * they belong to photos, and hidden entries (including .akyuu/) are skipped
+ * the same way the library scan does. Overlapping folders (a root plus one
+ * of its subfolders) are de-duplicated.
+ */
+#[tauri::command]
+pub async fn list_other_files(folders: Vec<String>) -> Result<Vec<OtherFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for folder in folders {
+            for entry in WalkDir::new(&folder)
+                .into_iter()
+                .filter_entry(|e| !is_hidden_entry(e.file_name().to_str()))
+                .flatten()
+            {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let p = entry.path();
+                if is_supported_format(p) || is_sidecar(p) {
+                    continue;
+                }
+                let path = p.to_string_lossy().into_owned();
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                let meta = entry.metadata().ok();
+                out.push(OtherFile {
+                    path,
+                    size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    modified_ms: meta
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64),
+                });
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn is_sidecar(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xmp"))
+}

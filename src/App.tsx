@@ -4,10 +4,11 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { ImageInfo } from "./types";
+import type { ImageInfo, OtherFile } from "./types";
 import useAppStore, {
   placePath,
   rootOverlaps,
@@ -21,6 +22,7 @@ import { useScanEvents } from "./hooks/useScanEvents";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import PhotoGrid from "./components/PhotoGrid";
+import OtherFilesList from "./components/OtherFilesList";
 import DetailView from "./components/DetailView";
 import FilterBar from "./components/FilterBar";
 import Sidebar from "./components/Sidebar";
@@ -109,6 +111,39 @@ const App = ({ initialRoots }: AppProps) => {
         )
       : filtered;
   }, [displayImages, filter, activeFolderPaths]);
+
+  /*
+   * Non-photo files (stray videos etc.) under whatever the grid is showing:
+   * the selected folders, or every library root when none is selected. Not
+   * shown in the Deleted view. Refetched when the folder scope changes or a
+   * scan changes the photo count; a rating or tag edit leaves it alone.
+   */
+  const otherFileBases = useMemo(
+    () =>
+      viewMode === "deleted"
+        ? []
+        : activeFolderPaths.size > 0
+          ? [...activeFolderPaths]
+          : roots,
+    [viewMode, activeFolderPaths, roots],
+  );
+  const liveImageCount = liveImages.length;
+  const [otherFiles, setOtherFiles] = useState<OtherFile[]>([]);
+  useEffect(() => {
+    if (otherFileBases.length === 0) {
+      setOtherFiles([]);
+      return;
+    }
+    let cancelled = false;
+    invoke<OtherFile[]>("list_other_files", { folders: otherFileBases })
+      .then((files) => {
+        if (!cancelled) setOtherFiles(files);
+      })
+      .catch((err) => console.error("list_other_files failed:", err));
+    return () => {
+      cancelled = true;
+    };
+  }, [otherFileBases, liveImageCount]);
 
   /*
    * selectedIndex alone is not a safe gate for DetailView: filter changes can
@@ -400,7 +435,22 @@ const App = ({ initialRoots }: AppProps) => {
                     images={filteredImages}
                     memberMap={memberMap}
                     onSelect={setSelectedIndex}
+                    otherFiles={otherFiles}
+                    otherFileBases={otherFileBases}
                   />
+                </div>
+              ) : otherFiles.length > 0 && !hasSelection ? (
+                /*
+                 * No photos to grid, but stray files to list: show just the
+                 * list, with a short note where the grid would be.
+                 */
+                <div className="h-full overflow-y-auto px-[30px] pb-[30px]">
+                  <p className="pt-8 text-muted-foreground text-sm">
+                    {isFilterActive(filter)
+                      ? "No images match the current filters"
+                      : "No supported images in this folder"}
+                  </p>
+                  <OtherFilesList files={otherFiles} bases={otherFileBases} />
                 </div>
               ) : (
                 !hasSelection && (

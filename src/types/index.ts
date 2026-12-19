@@ -56,3 +56,10 @@ export interface ExifSummary {
   focalLength?: string;
   iso?: number;
 }
+
+/* A non-photo file listed read-only under the grid (stray videos etc). */
+export interface OtherFile {
+  path: string;
+  size: number;
+  modifiedMs?: number | null;
+}

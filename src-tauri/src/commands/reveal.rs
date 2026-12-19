@@ -87,3 +87,44 @@ pub async fn open_in_file_manager(path: String) -> Result<(), String> {
     .await
     .map_err(|e| format!("join error: {e}"))?
 }
+
+/*
+ * Open a file with the OS's default app for it (a stray video in the "Other
+ * files" list, say). Read-only from akyuu's side: we hand the path off and
+ * never touch the file ourselves.
+ */
+#[tauri::command]
+pub async fn open_with_default_app(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        if !p.is_file() {
+            return Err(format!("not a file: {}", p.display()));
+        }
+
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = Command::new("open");
+            c.arg(&p);
+            c
+        };
+        // `start` treats its first quoted argument as a window title, hence the "".
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut c = Command::new("cmd");
+            c.raw_arg(format!("/C start \"\" \"{}\"", p.display()));
+            c
+        };
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let mut cmd = {
+            let mut c = Command::new("xdg-open");
+            c.arg(&p);
+            c
+        };
+
+        cmd.spawn().map_err(|e| format!("open failed: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("join error: {e}"))?
+}

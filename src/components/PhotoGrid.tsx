@@ -8,19 +8,28 @@ import React, {
 import { VirtuosoGrid, type VirtuosoGridHandle } from "react-virtuoso";
 import { Minus, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { ImageInfo } from "../types";
+import type { ImageInfo, OtherFile } from "../types";
 import useAppStore, {
   DEFAULT_COLS,
   selectArrowScope,
   selectDialogOpen,
 } from "../store/useAppStore";
 import GridCell from "./PhotoGrid/GridCell";
+import OtherFilesList from "./OtherFilesList";
 import { primeThumbPath, startExternalDrag } from "../utils/drag";
 
 interface Props {
   images: ImageInfo[];
   memberMap: Map<string, string[]>;
   onSelect: (index: number) => void;
+  /* Non-photo files listed read-only below the last row of the grid. */
+  otherFiles: OtherFile[];
+  otherFileBases: string[];
+}
+
+interface GridContext {
+  otherFiles: OtherFile[];
+  otherFileBases: string[];
 }
 
 /*
@@ -47,6 +56,8 @@ const GridList = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ style, children, ...props }, ref) => {
+  // Virtuoso passes its `context` to every component; keep it off the DOM.
+  delete (props as { context?: unknown }).context;
   const gridCols = useAppStore((s) => s.gridCols);
   return (
     <div
@@ -68,6 +79,17 @@ const GridList = React.forwardRef<
 GridList.displayName = "GridList";
 
 /*
+ * Rendered by Virtuoso after the last row, inside the same scroller, so the
+ * "Other files" list scrolls in under the photos. Data arrives through
+ * Virtuoso's context rather than a closure so this component's identity is
+ * stable and Virtuoso doesn't remount the footer on every render.
+ */
+const GridFooter = ({ context }: { context?: GridContext }) =>
+  context ? (
+    <OtherFilesList files={context.otherFiles} bases={context.otherFileBases} />
+  ) : null;
+
+/*
  * Pinch-on-trackpad arrives as wheel events with ctrlKey=true on macOS. We
  * accumulate deltaY so the gesture has a bit of damping - otherwise a
  * normal-speed pinch rips through every integer column in one tick and
@@ -76,7 +98,13 @@ GridList.displayName = "GridList";
  */
 const PINCH_THRESHOLD = 40;
 
-const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
+const PhotoGrid = ({
+  images,
+  memberMap,
+  onSelect,
+  otherFiles,
+  otherFileBases,
+}: Props) => {
   const gridCols = useAppStore((s) => s.gridCols);
   const setGridCols = useAppStore((s) => s.setGridCols);
   const stepGridCols = useAppStore((s) => s.stepGridCols);
@@ -538,6 +566,10 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
   }, [stepGridCols]);
 
   const selectionCount = selectedPaths.size;
+  const gridContext = useMemo<GridContext>(
+    () => ({ otherFiles, otherFileBases }),
+    [otherFiles, otherFileBases],
+  );
 
   return (
     <div ref={containerRef} className="flex flex-col h-full">
@@ -590,7 +622,8 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
           className="h-full"
           style={{ height: "100%" }}
           totalCount={images.length}
-          components={{ List: GridList }}
+          components={{ List: GridList, Footer: GridFooter }}
+          context={gridContext}
           increaseViewportBy={{ top: 800, bottom: 1200 }}
           itemContent={(i) => {
             const img = images[i];
