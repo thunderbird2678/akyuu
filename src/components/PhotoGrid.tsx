@@ -94,7 +94,17 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
   const selectedIndex = useAppStore((s) => s.selectedIndex);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const virtuosoRef = useRef<VirtuosoGridHandle>(null);
+  const scrollerRef = useRef<HTMLElement | null>(null);
   const lastViewerIndexRef = useRef<number | null>(null);
+  /*
+   * Moving end of a Shift+arrow range. The anchor stays put in the store
+   * (Finder semantics: the range pivots around where you started), so the
+   * cursor has to live somewhere else. Paired with the selection Set we
+   * last wrote: if the store's Set is a different object, something else
+   * (a click, Cmd+A, a filter prune) changed selection and the cursor is
+   * stale, so we fall back to the anchor.
+   */
+  const keyCursorRef = useRef<{ path: string; sel: Set<string> } | null>(null);
 
   /*
    * Ordered path list: the source of truth for shift-range selection and
@@ -299,6 +309,115 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
         return;
       }
 
+      /*
+       * Arrow navigation. Left/Right step one photo, Up/Down step one row
+       * (gridCols). Plain arrows move a single selection; Shift+arrow
+       * extends a contiguous range from the anchor. With nothing selected,
+       * the first press selects the first photo. Up/Down past the first or
+       * last row is a no-op rather than wrapping, matching Finder.
+       */
+      if (
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowRight" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowDown"
+      ) {
+        if (orderedPaths.length === 0) return;
+        // Leave caret movement alone in text fields (e.g. the filter bar).
+        const t = e.target as HTMLElement | null;
+        if (
+          t &&
+          (t.tagName === "INPUT" ||
+            t.tagName === "TEXTAREA" ||
+            t.isContentEditable)
+        )
+          return;
+        e.preventDefault();
+        const {
+          selectedPaths: sel,
+          selectionAnchor,
+          gridCols: cols,
+        } = useAppStore.getState();
+
+        const anchorIdx =
+          selectionAnchor !== null ? orderedPaths.indexOf(selectionAnchor) : -1;
+        const cursor = keyCursorRef.current;
+        let fromIdx =
+          cursor !== null && cursor.sel === sel
+            ? orderedPaths.indexOf(cursor.path)
+            : -1;
+        if (fromIdx === -1 && sel.has(selectionAnchor ?? ""))
+          fromIdx = anchorIdx;
+        if (fromIdx === -1) fromIdx = orderedPaths.findIndex((p) => sel.has(p));
+
+        let toIdx: number;
+        if (fromIdx === -1) {
+          toIdx = 0;
+        } else {
+          const step =
+            e.key === "ArrowLeft"
+              ? -1
+              : e.key === "ArrowRight"
+                ? 1
+                : e.key === "ArrowUp"
+                  ? -cols
+                  : cols;
+          toIdx = fromIdx + step;
+          if (toIdx < 0 || toIdx >= orderedPaths.length) {
+            // Left/Right clamp at the ends; Up/Down off the edge does nothing.
+            if (step === 1 || step === -1) return;
+            // Down from the second-to-last row onto a short last row: land on the last photo.
+            if (
+              step > 0 &&
+              Math.floor(fromIdx / cols) <
+                Math.floor((orderedPaths.length - 1) / cols)
+            ) {
+              toIdx = orderedPaths.length - 1;
+            } else {
+              return;
+            }
+          }
+        }
+
+        const toPath = orderedPaths[toIdx];
+        if (e.shiftKey && fromIdx !== -1 && anchorIdx !== -1) {
+          const [lo, hi] =
+            anchorIdx <= toIdx ? [anchorIdx, toIdx] : [toIdx, anchorIdx];
+          setSelection(orderedPaths.slice(lo, hi + 1), selectionAnchor);
+        } else {
+          setSelection([toPath], toPath);
+        }
+        keyCursorRef.current = {
+          path: toPath,
+          sel: useAppStore.getState().selectedPaths,
+        };
+
+        /*
+         * Scroll only as far as needed: if the cell is already fully on
+         * screen leave the viewport alone, otherwise align it to whichever
+         * edge it fell off. Unrendered cells (far jumps) get centered.
+         */
+        const scroller = scrollerRef.current;
+        const cell = scroller?.querySelector<HTMLElement>(
+          `[data-index="${toIdx}"]`,
+        );
+        if (scroller && cell) {
+          const s = scroller.getBoundingClientRect();
+          const c = cell.getBoundingClientRect();
+          if (c.top < s.top) {
+            virtuosoRef.current?.scrollToIndex({
+              index: toIdx,
+              align: "start",
+            });
+          } else if (c.bottom > s.bottom) {
+            virtuosoRef.current?.scrollToIndex({ index: toIdx, align: "end" });
+          }
+        } else {
+          virtuosoRef.current?.scrollToIndex({ index: toIdx, align: "center" });
+        }
+        return;
+      }
+
       if (e.key === "Escape") {
         if (useAppStore.getState().selectedPaths.size > 0) {
           e.preventDefault();
@@ -360,6 +479,7 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
     activePalette,
     orderedPaths,
     onSelect,
+    setSelection,
     setGridCols,
     stepGridCols,
     selectAll,
@@ -460,6 +580,9 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
       <div className="min-h-0 flex-1 px-[30px] py-[30px]">
         <VirtuosoGrid
           ref={virtuosoRef}
+          scrollerRef={(el) => {
+            scrollerRef.current = el instanceof HTMLElement ? el : null;
+          }}
           key={gridCols}
           className="h-full"
           style={{ height: "100%" }}
