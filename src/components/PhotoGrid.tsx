@@ -121,6 +121,45 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
   }, [selectedIndex, images.length]);
 
   /*
+   * Keep the selection in view across filter changes. Selection is
+   * path-based so it already survives, but Virtuoso keeps its pixel scroll
+   * offset, so widening a filter (e.g. rated-only -> everything) dumps the
+   * user near the top of a much longer list. Re-center on the selection
+   * anchor (the last-clicked photo) if it's still visible, falling back to
+   * the first visible selected photo. Keyed on `filter` rather than
+   * `images` so ordinary metadata edits (rating a selected photo) don't
+   * yank the scroll position. Folder switches remount this component, so
+   * they never reach here.
+   */
+  const filter = useAppStore((s) => s.filter);
+  const prevFilterRef = useRef(filter);
+  useLayoutEffect(() => {
+    if (prevFilterRef.current === filter) return;
+    prevFilterRef.current = filter;
+    const { selectedPaths: sel, selectionAnchor } = useAppStore.getState();
+    if (sel.size === 0) return;
+    let idx =
+      selectionAnchor !== null && sel.has(selectionAnchor)
+        ? orderedPaths.indexOf(selectionAnchor)
+        : -1;
+    if (idx === -1) idx = orderedPaths.findIndex((p) => sel.has(p));
+    if (idx === -1) return;
+    /*
+     * Wait a frame: in this commit Virtuoso's scroller is still sized for
+     * the old (often much shorter) list, so scrolling now would be clamped
+     * by the browser to near the top. By the next frame Virtuoso has
+     * re-rendered with the new totalCount and the scroller is tall enough.
+     */
+    requestAnimationFrame(() => {
+      virtuosoRef.current?.scrollToIndex({
+        index: idx,
+        align: "center",
+        behavior: "auto",
+      });
+    });
+  }, [filter, orderedPaths]);
+
+  /*
    * Handlers wrapped in useCallback so GridCell's memo can actually bail.
    * If these were inline arrows, every PhotoGrid rerender (zoom tick,
    * selection change, palette open, or the viewer's arrow-nav while the

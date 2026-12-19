@@ -64,6 +64,13 @@ const CommandPalette = ({
         }
         case "Escape":
           e.preventDefault();
+          /*
+           * Escape here means "close the palette", nothing more. Without
+           * this it bubbles on to PhotoGrid's window listener, which (once
+           * the close has re-rendered it with no palette open) reads it as
+           * "clear selection" and drops the user's selected photos.
+           */
+          e.stopPropagation();
           onClose();
           break;
       }

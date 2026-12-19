@@ -1,4 +1,10 @@
-import { useMemo, useEffect, useCallback, useRef } from "react";
+import {
+  useMemo,
+  useEffect,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { ImageInfo } from "./types";
@@ -115,6 +121,39 @@ const App = ({ initialRoots }: AppProps) => {
   const selectedImage =
     selectedIndex !== null ? (filteredImages[selectedIndex] ?? null) : null;
   const hasSelection = selectedImage !== null;
+
+  /*
+   * selectedIndex is positional, so when the list itself changes under an
+   * open viewer (a filter tweak) the same index would show a different
+   * photo. Follow the photo by path instead: if filteredImages changed and
+   * the previously-viewed photo is still in it, move the index to it. If it
+   * was filtered out or deleted, leave the index alone (existing fallback).
+   * Only remap on a list change, never on a plain index change, or arrow
+   * navigation would snap straight back.
+   */
+  const viewerPathRef = useRef<string | null>(null);
+  const viewerListRef = useRef(filteredImages);
+  useLayoutEffect(() => {
+    const listChanged = viewerListRef.current !== filteredImages;
+    viewerListRef.current = filteredImages;
+    if (selectedIndex === null) {
+      viewerPathRef.current = null;
+      return;
+    }
+    const prevPath = viewerPathRef.current;
+    if (
+      listChanged &&
+      prevPath !== null &&
+      filteredImages[selectedIndex]?.path !== prevPath
+    ) {
+      const idx = filteredImages.findIndex((img) => img.path === prevPath);
+      if (idx !== -1) {
+        setSelectedIndex(idx);
+        return;
+      }
+    }
+    viewerPathRef.current = filteredImages[selectedIndex]?.path ?? null;
+  }, [filteredImages, selectedIndex, setSelectedIndex]);
 
   /*
    * Sidebar counts bucket by path, so deleted photos count under the folder
