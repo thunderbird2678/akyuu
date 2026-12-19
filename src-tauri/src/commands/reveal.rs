@@ -56,3 +56,34 @@ pub async fn reveal_in_finder(path: String) -> Result<(), String> {
     .await
     .map_err(|e| format!("join error: {e}"))?
 }
+
+/*
+ * Open a folder itself in the OS file manager, showing its contents. Used by
+ * the sidebar's folder right-click menu: for a folder the user wants to land
+ * inside it, not see it highlighted in its parent like reveal_in_finder does.
+ */
+#[tauri::command]
+pub async fn open_in_file_manager(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        if !p.is_dir() {
+            return Err(format!("not a folder: {}", p.display()));
+        }
+
+        #[cfg(target_os = "macos")]
+        let program = "open";
+        // explorer.exe exits non-zero on success, so spawn and don't wait.
+        #[cfg(target_os = "windows")]
+        let program = "explorer";
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let program = "xdg-open";
+
+        Command::new(program)
+            .arg(&p)
+            .spawn()
+            .map_err(|e| format!("{program} failed: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("join error: {e}"))?
+}

@@ -11,6 +11,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import useAppStore, { selectBulkTargets } from "../store/useAppStore";
+import { REVEAL_LABEL } from "../utils/fileManager";
 import type { ImageInfo } from "../types";
 
 interface Props {
@@ -33,13 +34,6 @@ interface Props {
   viewer?: boolean;
   children: ReactNode;
 }
-
-const isMac = /Mac/i.test(navigator.platform);
-const REVEAL_LABEL = isMac
-  ? "Reveal in Finder"
-  : /Win/i.test(navigator.platform)
-    ? "Show in File Explorer"
-    : "Show in File Manager";
 
 /*
  * Selection-aware right-click. Finder convention: right-click on a photo

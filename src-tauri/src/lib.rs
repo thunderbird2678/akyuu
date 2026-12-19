@@ -17,7 +17,7 @@ use commands::export::{
 use commands::filesystem::scan_library;
 use commands::library_cache::{forget_library, load_library, refresh_library, LibraryCacheDir};
 use commands::metadata::update_image_metadata;
-use commands::reveal::reveal_in_finder;
+use commands::reveal::{open_in_file_manager, reveal_in_finder};
 use commands::theme::get_palette;
 use commands::thumbnails::{
     cancel_pending_thumbnails, get_readonly_thumb_folders, get_thumb_path, get_thumb_stats,
@@ -85,6 +85,7 @@ pub fn run() {
             restore_deleted,
             purge_deleted,
             reveal_in_finder,
+            open_in_file_manager,
             get_exif,
             export_with_borders,
             get_export_preview,
