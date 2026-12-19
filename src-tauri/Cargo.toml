@@ -29,7 +29,6 @@ jpeg-decoder = "0.3"
 kamadak-exif = "0.6"
 dirs = "5"
 notify = "6"
-trash = "5"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 # Optimise dependencies (image decoding/encoding, SQLite, EXIF) even in dev

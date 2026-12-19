@@ -18,7 +18,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import useAppStore, { clampZoom } from "../store/useAppStore";
+import useAppStore, { clampZoom, selectDialogOpen } from "../store/useAppStore";
 import { toSwiftImgUrl } from "../utils/url";
 import { primeThumbPath } from "../utils/drag";
 import FilmStrip from "./DetailView/FilmStrip";
@@ -187,7 +187,7 @@ const DetailView = ({ images }: Props) => {
 
     const handler = (e: KeyboardEvent) => {
       const state = useAppStore.getState();
-      if (state.activePalette !== null) return;
+      if (state.activePalette !== null || selectDialogOpen(state)) return;
 
       const currentIndex = state.selectedIndex;
       if (currentIndex === null) return;
@@ -240,9 +240,12 @@ const DetailView = ({ images }: Props) => {
         case "3":
         case "4":
         case "5":
+          // Deleted photos are read-only.
+          if (image.deleted) break;
           state.updateImageMetadata(image.path, Number(e.key), tags);
           break;
         case "0":
+          if (image.deleted) break;
           state.updateImageMetadata(image.path, undefined, tags);
           break;
       }
@@ -324,7 +327,7 @@ const DetailView = ({ images }: Props) => {
       preload.onload = () => {
         cacheNaturalSize(path, preload.naturalWidth, preload.naturalHeight);
       };
-      preload.src = toSwiftImgUrl(path);
+      preload.src = toSwiftImgUrl(path, images[idx].rev);
     }
     /*
      * Also prime the drag-icon cache for the current photo so the external
@@ -423,7 +426,8 @@ const DetailView = ({ images }: Props) => {
         ? imgNatural.w === cached.w && imgNatural.h === cached.h
         : Boolean(
             imgEl?.complete &&
-            imgEl.src === toSwiftImgUrl(path) &&
+            imgEl.src ===
+              toSwiftImgUrl(path, images[selectedIndex]?.rev) &&
             imgEl.naturalWidth > 0,
           )
       : false;
@@ -461,7 +465,9 @@ const DetailView = ({ images }: Props) => {
     ? { w: imgNatural.w * fitScale * zoom, h: imgNatural.h * fitScale * zoom }
     : null;
 
+  const readOnly = image.deleted !== undefined;
   const setRating = (rating: number | undefined) => {
+    if (readOnly) return;
     updateImageMetadata(image.path, rating, image.tags ?? []);
   };
 
@@ -591,6 +597,11 @@ const DetailView = ({ images }: Props) => {
           <span className="text-muted-foreground text-xs truncate max-w-xs">
             {image.path.split("/").pop()}
           </span>
+          {readOnly && (
+            <span className="rounded bg-destructive/20 px-1.5 py-0.5 text-[10px] text-foreground">
+              Deleted
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1">
           {zoom !== 1 && (
@@ -680,7 +691,8 @@ const DetailView = ({ images }: Props) => {
               onClick={() =>
                 image.rating === r ? setRating(undefined) : setRating(r)
               }
-              title={`Rate ${r} (press ${r})`}
+              title={readOnly ? "Restore the photo to rate it" : `Rate ${r} (press ${r})`}
+              disabled={readOnly}
               className={cn(
                 "text-lg leading-none transition-colors cursor-default",
                 (image.rating ?? 0) >= r
@@ -750,7 +762,7 @@ const DetailView = ({ images }: Props) => {
             >
               <img
                 ref={imgRef}
-                src={toSwiftImgUrl(image.path)}
+                src={toSwiftImgUrl(image.path, image.rev)}
                 alt=""
                 onLoad={(e) => {
                   const { naturalWidth: w, naturalHeight: h } = e.currentTarget;

@@ -1,4 +1,4 @@
-use crate::queue::{WriteJob, WriteQueue};
+use crate::queue::{QueueMsg, WriteJob, WriteQueue};
 use std::fmt::Write as FmtWrite;
 use std::path::Path;
 
@@ -11,13 +11,17 @@ pub async fn update_image_metadata(
 ) -> Result<(), String> {
     state
         .0
-        .send(WriteJob { path, rating, tags })
+        .send(QueueMsg::Write(WriteJob { path, rating, tags }))
         .await
         .map_err(|e| e.to_string())
 }
 
 pub fn write_xmp_sidecar(job: &WriteJob) -> Result<(), String> {
     let image_path = Path::new(&job.path);
+    // The photo was deleted or moved since the edit: don't leave a stray sidecar.
+    if !image_path.exists() {
+        return Ok(());
+    }
     let sidecar_path = image_path.with_extension("xmp");
     let tmp_path = image_path.with_extension("xmp.tmp");
 

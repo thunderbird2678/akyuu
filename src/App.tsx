@@ -2,7 +2,11 @@ import { useMemo, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { ImageInfo } from "./types";
-import useAppStore, { rootOverlaps } from "./store/useAppStore";
+import useAppStore, {
+  placePath,
+  rootOverlaps,
+  selectDialogOpen,
+} from "./store/useAppStore";
 import { applyFilters, isFilterActive } from "./utils/filters";
 import { isUnderAnyFolder } from "./utils/folderTree";
 import { collapseGroups } from "./utils/grouping";
@@ -21,6 +25,9 @@ import DebugOverlay from "./components/DebugOverlay";
 import ExportBordersModal from "./components/ExportBordersModal/ExportBordersModal";
 import StatusBar from "./components/StatusBar";
 import ThumbNotices from "./components/ThumbNotices";
+import ViewModeToggle from "./components/DeletedView/ViewModeToggle";
+import DeletedActions from "./components/DeletedView/DeletedActions";
+import DeleteDialogs from "./components/DeletedView/DeleteDialogs";
 
 interface LoadLibraryResult {
   root: string;
@@ -49,7 +56,15 @@ const App = ({ initialRoots }: AppProps) => {
    */
   const roots = useAppStore((s) => s.roots);
   const activeFolderPaths = useAppStore((s) => s.activeFolderPaths);
-  const images = useAppStore((s) => s.images);
+  const liveImages = useAppStore((s) => s.images);
+  const deletedImages = useAppStore((s) => s.deletedImages);
+  const viewMode = useAppStore((s) => s.viewMode);
+  const refreshDeleted = useAppStore((s) => s.refreshDeleted);
+  /*
+   * The Deleted view reuses the whole grid/viewer pipeline with the deleted
+   * photos as its source; folder filtering goes by their original folder.
+   */
+  const images = viewMode === "deleted" ? deletedImages : liveImages;
   const selectedIndex = useAppStore((s) => s.selectedIndex);
   const filter = useAppStore((s) => s.filter);
   const filterBarVisible = useAppStore((s) => s.filterBarVisible);
@@ -83,7 +98,9 @@ const App = ({ initialRoots }: AppProps) => {
      * narrow to images under any selected folder.
      */
     return activeFolderPaths.size > 0
-      ? filtered.filter((img) => isUnderAnyFolder(img.path, activeFolderPaths))
+      ? filtered.filter((img) =>
+          isUnderAnyFolder(placePath(img), activeFolderPaths),
+        )
       : filtered;
   }, [displayImages, filter, activeFolderPaths]);
 
@@ -99,10 +116,16 @@ const App = ({ initialRoots }: AppProps) => {
     selectedIndex !== null ? (filteredImages[selectedIndex] ?? null) : null;
   const hasSelection = selectedImage !== null;
 
-  const sidebarImages = useMemo(
-    () => applyFilters(displayImages, filter),
-    [displayImages, filter],
-  );
+  /*
+   * Sidebar counts bucket by path, so deleted photos count under the folder
+   * they came from.
+   */
+  const sidebarImages = useMemo(() => {
+    const filtered = applyFilters(displayImages, filter);
+    return viewMode === "deleted"
+      ? filtered.map((img) => ({ ...img, path: placePath(img) }))
+      : filtered;
+  }, [displayImages, filter, viewMode]);
 
   /*
    * Global hotkey listener on `window` - this is one of the rare genuine
@@ -113,8 +136,11 @@ const App = ({ initialRoots }: AppProps) => {
    */
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (selectDialogOpen(useAppStore.getState())) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key === "t") {
+        // Deleted photos are read-only: no tagging.
+        if (useAppStore.getState().viewMode === "deleted") return;
         e.preventDefault();
         activePalette === "tag" ? closePalette() : openPalette("tag");
       }
@@ -158,6 +184,11 @@ const App = ({ initialRoots }: AppProps) => {
           folders: result.folders,
           images: result.images,
         });
+        /*
+         * Also repairs any delete/restore a crash interrupted (see
+         * reconcile in src-tauri/src/commands/deleted.rs).
+         */
+        void refreshDeleted();
 
         /*
          * Prewarm is per-root additive: the Rust side owns its own
@@ -179,7 +210,7 @@ const App = ({ initialRoots }: AppProps) => {
         return false;
       }
     },
-    [mergeRootResult],
+    [mergeRootResult, refreshDeleted],
   );
 
   const handleAddLibrary = useCallback(async () => {
@@ -218,9 +249,11 @@ const App = ({ initialRoots }: AppProps) => {
 
   const hasLibraryUI = roots.length > 0 || initialRoots.length > 0;
   const folderGridKey =
-    activeFolderPaths.size === 0
+    viewMode +
+    ":" +
+    (activeFolderPaths.size === 0
       ? "__all__"
-      : [...activeFolderPaths].sort().join("\0");
+      : [...activeFolderPaths].sort().join("\0"));
 
   const headerLabel =
     activeFolderPaths.size === 0
@@ -276,6 +309,7 @@ const App = ({ initialRoots }: AppProps) => {
                 {headerLabel}
               </span>
               <div className="flex items-center gap-3">
+                {viewMode === "deleted" && <DeletedActions />}
                 <span className="text-muted-foreground text-xs tabular-nums">
                   {filteredImages.length}
                   {filteredImages.length !== displayImages.length &&
@@ -293,6 +327,7 @@ const App = ({ initialRoots }: AppProps) => {
                 >
                   {isFilterActive(filter) ? "Filters ●" : "Filters"}
                 </Button>
+                <ViewModeToggle />
               </div>
             </header>
             {filterBarVisible && <FilterBar />}
@@ -335,7 +370,9 @@ const App = ({ initialRoots }: AppProps) => {
                       ? "No images match the current filters"
                       : roots.length === 0
                         ? "Loading library…"
-                        : "No supported images in this folder"}
+                        : viewMode === "deleted"
+                          ? "No deleted photos here"
+                          : "No supported images in this folder"}
                   </div>
                 )
               )}
@@ -355,6 +392,7 @@ const App = ({ initialRoots }: AppProps) => {
         {exportBordersTargets !== null && <ExportBordersModal />}
         <ScanModal />
         <ThumbNotices />
+        <DeleteDialogs />
         <DebugOverlay />
       </div>
     </TooltipProvider>

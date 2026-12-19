@@ -114,7 +114,7 @@ const StripThumb = memo(
             style={{ height: imgHeight }}
           >
             <img
-              src={toSwiftThumbUrl(image.path)}
+              src={toSwiftThumbUrl(image.path, image.rev)}
               alt=""
               loading="lazy"
               decoding="async"

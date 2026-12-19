@@ -148,7 +148,7 @@ fn is_hidden_entry(name: Option<&str>) -> bool {
     matches!(name, "System Volume Information" | "$RECYCLE.BIN")
 }
 
-fn is_supported_format(path: &Path) -> bool {
+pub(crate) fn is_supported_format(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| {
@@ -171,7 +171,7 @@ fn is_supported_format(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn read_xmp_sidecar(image_path: &Path) -> (Option<u8>, Vec<String>) {
+pub(crate) fn read_xmp_sidecar(image_path: &Path) -> (Option<u8>, Vec<String>) {
     let xmp_path = image_path.with_extension("xmp");
     let Ok(content) = std::fs::read_to_string(&xmp_path) else {
         return (None, vec![]);

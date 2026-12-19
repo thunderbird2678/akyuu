@@ -93,7 +93,7 @@ const Thumbnail = forwardRef<HTMLDivElement, Props>(
       >
         <div className="aspect-[3/2] bg-background flex items-center justify-center overflow-hidden relative rounded-t-sm">
           <img
-            src={toSwiftThumbUrl(image.path)}
+            src={toSwiftThumbUrl(image.path, image.rev)}
             alt=""
             className="w-full h-full object-contain"
             loading="lazy"

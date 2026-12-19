@@ -61,7 +61,9 @@ const ThumbnailContextMenu = ({
   const setSelection = useAppStore((s) => s.setSelection);
   const bulkUpdateRating = useAppStore((s) => s.bulkUpdateRating);
   const openPalette = useAppStore((s) => s.openPalette);
-  const deleteSelection = useAppStore((s) => s.deleteSelection);
+  const requestDelete = useAppStore((s) => s.requestDelete);
+  const requestPurge = useAppStore((s) => s.requestPurge);
+  const restorePaths = useAppStore((s) => s.restorePaths);
   const setSelectedIndex = useAppStore((s) => s.setSelectedIndex);
   const openExportBorders = useAppStore((s) => s.openExportBorders);
 
@@ -112,13 +114,59 @@ const ThumbnailContextMenu = ({
     openExportBorders(targets);
   };
 
-  const handleTrash = () => {
+  const handleDelete = () => {
     const targets = resolveTargets();
     if (targets.length === 0) return;
-    deleteSelection(targets);
+    requestDelete(targets);
+  };
+
+  /*
+   * Deleted-view actions. From the viewer, close it first: the photo is
+   * about to leave the list the viewer is indexing into.
+   */
+  const handleRestore = () => {
+    const targets = resolveTargets();
+    if (targets.length === 0) return;
+    if (viewer) setSelectedIndex(null);
+    restorePaths(targets);
+  };
+
+  const handlePurge = () => {
+    const targets = resolveTargets();
+    if (targets.length === 0) return;
+    if (viewer) setSelectedIndex(null);
+    requestPurge(targets);
   };
 
   const label = multi ? `${count} photos` : "photo";
+
+  if (image.deleted) {
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+        <ContextMenuContent>
+          {!viewer && (
+            <ContextMenuItem
+              disabled={multi || openIndex === null}
+              onSelect={handleOpen}
+            >
+              Open
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem onSelect={handleRestore}>
+            Restore {label}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={handlePurge}
+            className="text-destructive-foreground focus:bg-destructive focus:text-destructive-foreground"
+          >
+            Delete {label} permanently…
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+  }
 
   return (
     <ContextMenu>
@@ -163,10 +211,10 @@ const ThumbnailContextMenu = ({
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem
-          onSelect={handleTrash}
+          onSelect={handleDelete}
           className="text-destructive-foreground focus:bg-destructive focus:text-destructive-foreground"
         >
-          Move {label} to Trash
+          Delete {label}…
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

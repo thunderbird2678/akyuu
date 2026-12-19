@@ -7,6 +7,9 @@ mod theme_watcher;
 mod thumb_store;
 mod thumbnails;
 
+use commands::deleted::{
+    check_restore_conflicts, list_deleted, purge_deleted, restore_deleted, soft_delete_images,
+};
 use commands::exif::get_exif;
 use commands::export::{
     clear_export_preview_cache, export_with_borders, get_export_dimensions, get_export_preview,
@@ -20,7 +23,6 @@ use commands::thumbnails::{
     cancel_pending_thumbnails, get_readonly_thumb_folders, get_thumb_path, get_thumb_stats,
     migrate_legacy_thumbs, prewarm_library,
 };
-use commands::trash::trash_images;
 use queue::WriteQueue;
 use std::path::PathBuf;
 
@@ -77,7 +79,11 @@ pub fn run() {
             get_readonly_thumb_folders,
             migrate_legacy_thumbs,
             get_palette,
-            trash_images,
+            soft_delete_images,
+            list_deleted,
+            check_restore_conflicts,
+            restore_deleted,
+            purge_deleted,
             reveal_in_finder,
             get_exif,
             export_with_borders,

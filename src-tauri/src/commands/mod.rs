@@ -1,3 +1,4 @@
+pub mod deleted;
 pub mod exif;
 pub mod export;
 pub mod filesystem;
@@ -6,4 +7,3 @@ pub mod metadata;
 pub mod reveal;
 pub mod theme;
 pub mod thumbnails;
-pub mod trash;

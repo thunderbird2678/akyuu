@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, X } from "lucide-react";
+import useAppStore from "../store/useAppStore";
 
 interface MigrateProgress {
   done: number;
@@ -23,7 +24,8 @@ const folderName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
  *    rebuilt on every view. Dismissable; reappears if another turns up.
  *  - the one-time migration of per-folder .thumbs files into the database.
  *
- * Local state only; nothing else in the app needs this.
+ * Plus the store's one-line `notice` (e.g. photos a delete or restore
+ * couldn't move). The thumbnail notices are local state only.
  */
 const ThumbNotices = () => {
   const [readonly, setReadonly] = useState<string[]>([]);
@@ -81,11 +83,22 @@ const ThumbNotices = () => {
     return () => clearTimeout(t);
   }, [migrateResult]);
 
+  const notice = useAppStore((s) => s.notice);
+  const setNotice = useAppStore((s) => s.setNotice);
+
   const showReadonly = readonly.length > dismissedAt;
-  if (!showReadonly && !migrate && !migrateResult) return null;
+  if (!showReadonly && !migrate && !migrateResult && !notice) return null;
 
   return (
     <div className="fixed bottom-8 right-3 z-40 flex w-80 flex-col gap-2 text-xs">
+      {notice && (
+        <Notice onDismiss={() => setNotice(null)}>
+          <div className="flex items-start gap-1.5 text-foreground">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+            <span>{notice}</span>
+          </div>
+        </Notice>
+      )}
       {migrate && (
         <Notice>
           <div className="text-foreground">

@@ -35,8 +35,9 @@ use walkdir::WalkDir;
  * RAW+JPG pairs are one photo in akyuu and the JPG is its face, so only the
  * JPG ever gets a row.
  *
- * Deletion: trash_images removes the row with the photo (remove_thumb), and
- * every library scan deletes rows whose photo is gone (sweep_orphans) - that
+ * Deletion: soft delete moves the row along with the photo (rekey_thumb) to
+ * its key under .akyuu/deleted/, which sweeps leave alone; permanent delete
+ * removes it (remove_thumb). Every library scan deletes rows whose photo is gone (sweep_orphans) - that
  * covers photos deleted or renamed in Finder.
  *
  * Read-only libraries (can't create/write the database) get no cache: their
@@ -248,6 +249,26 @@ fn store_for(original: &Path) -> Option<(Arc<LibStore>, String)> {
     Some((store?, rel_key(&root, original)?))
 }
 
+/// The loaded library root containing `original`, if any.
+pub fn root_of(original: &Path) -> Option<PathBuf> {
+    lookup(original).map(|(root, _)| root)
+}
+
+/*
+ * The photo moved within its library (soft delete / restore): carry its
+ * thumbnail row along. A rename keeps the photo's mtime, so the row stays
+ * fresh and nothing is rebuilt.
+ */
+pub fn rekey_thumb(from: &Path, to: &Path) {
+    let (Some((store, from_rel)), Some((_, to_rel))) = (store_for(from), store_for(to)) else {
+        return;
+    };
+    let _ = store.conn().execute(
+        "UPDATE OR REPLACE thumbs SET rel = ?2 WHERE rel = ?1",
+        params![from_rel, to_rel],
+    );
+}
+
 /// Whether `original` belongs to a currently loaded library.
 pub fn is_tracked(original: &Path) -> bool {
     lookup(original).is_some()
@@ -405,7 +426,12 @@ pub fn sweep_orphans<'a>(root: &str, image_paths: impl Iterator<Item = &'a str>)
             .prepare("SELECT rel FROM thumbs")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let orphans: Vec<&String> = stored.iter().filter(|r| !live.contains(*r)).collect();
+        // Rows under .akyuu/ belong to soft-deleted photos, which scans never see.
+        let akyuu_prefix = format!("{STORE_DIR}/");
+        let orphans: Vec<&String> = stored
+            .iter()
+            .filter(|r| !live.contains(*r) && !r.starts_with(&akyuu_prefix))
+            .collect();
         if orphans.is_empty() {
             return Ok(0);
         }

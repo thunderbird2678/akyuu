@@ -1,12 +1,102 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
-import type { ImageInfo, ScanResult } from "../types";
+import type { DeletedRef, ImageInfo, ScanResult } from "../types";
 import { applyFilters, type FilterState, emptyFilter } from "../utils/filters";
 import { isUnderAnyFolder, isUnderFolder } from "../utils/folderTree";
 import { collapseGroups, expandToMembers } from "../utils/grouping";
 
 type FilmstripOrientation = "bottom" | "side";
 type ActivePalette = "tag" | "filter" | null;
+export type ViewMode = "photos" | "deleted";
+export type Resolution = "replace" | "keepBoth" | "skip";
+
+/* Shapes returned by the Rust commands in src-tauri/src/commands/deleted.rs. */
+interface DeletedItemDto {
+  root: string;
+  id: string;
+  originalDir: string;
+  deletedAtMs: number;
+  files: {
+    path: string;
+    originalPath: string;
+    rating: number | null;
+    tags: string[];
+  }[];
+}
+
+interface DeleteResultDto {
+  deleted: DeletedRef[];
+  failed: string[];
+}
+
+export interface RestoreConflict {
+  root: string;
+  id: string;
+  /* Live files already in the folder under the same name... */
+  existing: string[];
+  /* ...or an earlier item of the same restore that claims the name. */
+  batchId: string | null;
+}
+
+interface RestoreResultDto {
+  added: { path: string; rating: number | null; tags: string[] }[];
+  removed: string[];
+  restored: string[];
+  skipped: string[];
+  failed: { id: string; error: string }[];
+}
+
+/*
+ * A restore that hit name conflicts, paused while the conflict dialog asks
+ * how to resolve each one (in order).
+ */
+export interface RestoreSession {
+  refs: DeletedRef[];
+  conflicts: RestoreConflict[];
+  index: number;
+  resolutions: Map<string, Resolution>;
+}
+
+export interface PendingPurge {
+  refs: DeletedRef[];
+  /* Photos (tiles) being erased, for the dialog's wording. */
+  count: number;
+}
+
+const refKey = (r: DeletedRef) => `${r.root}\u0000${r.id}`;
+
+/* Where a photo lives for folder filtering: its original folder if deleted. */
+export const placePath = (img: ImageInfo): string =>
+  img.deleted?.originalPath ?? img.path;
+
+const toDeletedImages = (items: DeletedItemDto[]): ImageInfo[] =>
+  items.flatMap((item) =>
+    item.files.map((f) => ({
+      path: f.path,
+      rating: f.rating ?? undefined,
+      tags: f.tags,
+      deleted: {
+        root: item.root,
+        id: item.id,
+        originalPath: f.originalPath,
+        deletedAtMs: item.deletedAtMs,
+      },
+    })),
+  );
+
+/* Deduped item refs behind a set of Deleted-view paths. */
+const refsForDeletedPaths = (
+  deletedImages: ImageInfo[],
+  paths: string[],
+): DeletedRef[] => {
+  const byPath = new Map(deletedImages.map((img) => [img.path, img]));
+  const out = new Map<string, DeletedRef>();
+  for (const p of paths) {
+    const d = byPath.get(p)?.deleted;
+    if (d) out.set(refKey(d), { root: d.root, id: d.id });
+  }
+  return [...out.values()];
+};
 
 export interface ScanState {
   active: boolean;
@@ -123,6 +213,17 @@ interface AppState {
   hoveredPath: string | null;
   exportBordersTargets: string[] | null;
   exportSettings: ExportSettings;
+  /* Photos (live library) or the soft-deleted photos of the same folders. */
+  viewMode: ViewMode;
+  deletedImages: ImageInfo[];
+  /* Paths awaiting the delete confirmation dialog (2+ photos only). */
+  pendingDelete: string[] | null;
+  pendingPurge: PendingPurge | null;
+  restoreSession: RestoreSession | null;
+  /* What the last delete created, for Cmd+Z. */
+  lastDeleted: DeletedRef[] | null;
+  /* One-line outcome message (partial failures etc.), dismissible. */
+  notice: string | null;
 
   hydrateSettings: (settings: Partial<PersistedSettings>) => void;
   mergeRootResult: (root: string, result: ScanResult) => void;
@@ -146,6 +247,20 @@ interface AppState {
   selectAll: (paths: string[]) => void;
   clearSelection: () => void;
   deleteSelection: (paths: string[]) => Promise<void>;
+  setViewMode: (mode: ViewMode) => Promise<void>;
+  refreshDeleted: () => Promise<void>;
+  requestDelete: (paths: string[]) => void;
+  cancelDelete: () => void;
+  confirmDelete: () => void;
+  undoLastDelete: () => void;
+  startRestore: (refs: DeletedRef[]) => Promise<void>;
+  restorePaths: (paths: string[]) => void;
+  resolveConflict: (resolution: Resolution, applyToRest: boolean) => void;
+  cancelRestore: () => void;
+  requestPurge: (paths: string[]) => void;
+  cancelPurge: () => void;
+  confirmPurge: () => Promise<void>;
+  setNotice: (notice: string | null) => void;
   bulkUpdateRating: (
     rating: number | undefined,
     paths: string[],
@@ -251,6 +366,9 @@ export interface VisibleInput {
   images: ImageInfo[];
   filter: FilterState;
   activeFolderPaths: Set<string>;
+  /* With viewMode "deleted", deletedImages is the source instead of images. */
+  viewMode?: ViewMode;
+  deletedImages?: ImageInfo[];
 }
 
 /*
@@ -260,11 +378,13 @@ export interface VisibleInput {
  * never gets a chance to represent the group.
  */
 export const selectVisibleImages = (input: VisibleInput): VisibleSnapshot => {
-  const { images: collapsed } = collapseGroups(input.images);
+  const source =
+    input.viewMode === "deleted" ? (input.deletedImages ?? []) : input.images;
+  const { images: collapsed } = collapseGroups(source);
   let images = applyFilters(collapsed, input.filter);
   if (input.activeFolderPaths.size > 0) {
     images = images.filter((img) =>
-      isUnderAnyFolder(img.path, input.activeFolderPaths),
+      isUnderAnyFolder(placePath(img), input.activeFolderPaths),
     );
   }
   return { images, paths: images.map((i) => i.path) };
@@ -275,6 +395,12 @@ export const selectVisibleImages = (input: VisibleInput): VisibleSnapshot => {
  * act on hidden photos" - if the user has 200 selected but the filter
  * currently shows 50 of those, a bulk rate hits those 50, not all 200.
  */
+/* Any modal dialog of the delete/restore flow is open: grid/viewer keys stand down. */
+export const selectDialogOpen = (state: AppState): boolean =>
+  state.pendingDelete !== null ||
+  state.pendingPurge !== null ||
+  state.restoreSession !== null;
+
 export const selectBulkTargets = (state: AppState): string[] => {
   const visible = selectVisibleImages(state).paths;
   if (state.selectedPaths.size === 0) return [];
@@ -294,13 +420,75 @@ const markEdited = (paths: Iterable<string>) => {
   for (const p of paths) recentEdits.set(p, now);
 };
 
+/*
+ * Runs a restore with the conflict answers collected so far, then folds the
+ * backend's net change into the live library: drop the photos a Replace
+ * moved aside, add the restored ones. Restored photos get a fresh rev so a
+ * photo that lands on a path another photo just vacated never shows that
+ * photo's cached pixels. Assigned once the store exists (needs set/get).
+ */
+let runRestore: (
+  refs: DeletedRef[],
+  resolutions: Map<string, Resolution>,
+) => Promise<void> = async () => {};
+
 const clearGridOnFolderChange = {
   selectedIndex: null as number | null,
   selectedPaths: new Set<string>(),
   selectionAnchor: null as string | null,
 };
 
-const useAppStore = create<AppState>((set, get) => ({
+const useAppStore = create<AppState>((set, get) => {
+  runRestore = async (refs, resolutions) => {
+    let result: RestoreResultDto;
+    try {
+      result = await invoke<RestoreResultDto>("restore_deleted", {
+        requests: refs.map((r) => ({
+          root: r.root,
+          id: r.id,
+          resolution: resolutions.get(refKey(r)) ?? null,
+        })),
+      });
+    } catch (err) {
+      set({ notice: `Couldn't restore: ${String(err)}` });
+      return;
+    }
+    const rev = Date.now();
+    const removed = new Set(result.removed);
+    const added: ImageInfo[] = result.added.map((img) => ({
+      path: img.path,
+      rating: img.rating ?? undefined,
+      tags: img.tags,
+      rev,
+    }));
+    const addedPaths = new Set(added.map((img) => img.path));
+    set((s) => ({
+      images: [
+        ...s.images.filter(
+          (img) => !removed.has(img.path) && !addedPaths.has(img.path),
+        ),
+        ...added,
+      ],
+      tagCatalog: mergeTagsIntoCatalog(
+        s.tagCatalog,
+        added.flatMap((img) => img.tags),
+      ),
+    }));
+    if (result.failed.length > 0) {
+      console.error("restore_deleted failures:", result.failed);
+      set({
+        notice: `${result.failed.length} of ${refs.length} photos couldn't be restored: ${result.failed[0].error}`,
+      });
+    }
+    if (added.length > 0) {
+      invoke("prewarm_library", {
+        paths: collapseGroups(added).images.map((img) => img.path),
+      }).catch(() => {});
+    }
+    await get().refreshDeleted();
+  };
+
+  return {
   roots: [],
   activeFolderPaths: new Set<string>(),
   folderSelectionAnchor: null,
@@ -325,6 +513,13 @@ const useAppStore = create<AppState>((set, get) => ({
   hoveredPath: null,
   exportBordersTargets: null,
   exportSettings: DEFAULT_EXPORT_SETTINGS,
+  viewMode: "photos",
+  deletedImages: [],
+  pendingDelete: null,
+  pendingPurge: null,
+  restoreSession: null,
+  lastDeleted: null,
+  notice: null,
 
   startScan: (path) =>
     set({ scan: { active: true, path, folders: 0, images: 0 } }),
@@ -457,6 +652,9 @@ const useAppStore = create<AppState>((set, get) => ({
       return {
         roots: s.roots.filter((r) => r !== path),
         images: imagesRest,
+        deletedImages: s.deletedImages.filter(
+          (img) => img.deleted?.root !== path,
+        ),
         folders: foldersRest,
         activeFolderPaths: prunedFolders,
         folderSelectionAnchor: folderAnchorGone
@@ -612,12 +810,12 @@ const useAppStore = create<AppState>((set, get) => ({
     set({ selectedPaths: new Set<string>(), selectionAnchor: null }),
 
   /*
-   * Optimistic trash. Removes from the in-memory union + selection + anchor
-   * immediately so the grid updates without waiting for IPC. On success
-   * Rust returns the paths it FAILED to trash; we restore those back into
-   * images but leave selection cleared (the user asked to delete them,
-   * surfacing a failed-count notice is enough). No toast system exists
-   * yet, so we log; tolerable for a power-user tool.
+   * Optimistic soft delete: drop the photos from the grid at once, then ask
+   * Rust to move them into the library's .akyuu/deleted/. Rust returns the
+   * input paths it couldn't move; those go back into the grid and the user
+   * gets a notice. Selection stays cleared either way.
+   *
+   * Callers go through requestDelete (the confirmation dialog) first.
    */
   deleteSelection: async (paths) => {
     if (paths.length === 0) return;
@@ -638,23 +836,175 @@ const useAppStore = create<AppState>((set, get) => ({
       selectedIndex: null,
     }));
     try {
-      const failed = await invoke<string[]>("trash_images", {
+      const result = await invoke<DeleteResultDto>("soft_delete_images", {
         paths: expanded,
       });
-      if (failed.length > 0) {
-        console.error(
-          `trash_images: ${failed.length}/${expanded.length} failed`,
-          failed,
-        );
-        const failedSet = new Set(failed);
+      set({ lastDeleted: result.deleted.length > 0 ? result.deleted : null });
+      if (result.failed.length > 0) {
+        console.error("soft_delete_images failed for", result.failed);
+        const failedSet = new Set(result.failed);
         const restored = snapshot.filter((img) => failedSet.has(img.path));
-        set((s) => ({ images: [...s.images, ...restored] }));
+        const failedPhotos = collapseGroups(restored).images.length;
+        set((s) => ({
+          images: [...s.images, ...restored],
+          notice: `${failedPhotos} of ${paths.length} photos couldn't be deleted and are still in the library.`,
+        }));
       }
     } catch (err) {
-      console.error("trash_images threw, restoring all:", err);
-      set((s) => ({ images: [...s.images, ...snapshot] }));
+      console.error("soft_delete_images threw, restoring all:", err);
+      set((s) => ({
+        images: [...s.images, ...snapshot],
+        notice: `Couldn't delete: ${String(err)}`,
+      }));
+    }
+    await get().refreshDeleted();
+  },
+
+  setViewMode: async (mode) => {
+    if (get().viewMode === mode) return;
+    await invoke("cancel_pending_thumbnails").catch(console.error);
+    set({ viewMode: mode, ...clearGridOnFolderChange, hoveredPath: null });
+    if (mode === "deleted") await get().refreshDeleted();
+  },
+
+  refreshDeleted: async () => {
+    const roots = get().roots;
+    try {
+      const items = await invoke<DeletedItemDto[]>("list_deleted", { roots });
+      const deletedImages = toDeletedImages(items);
+      set((s) => {
+        const still = new Set(deletedImages.map((img) => img.path));
+        const selectionPruned =
+          s.viewMode === "deleted"
+            ? new Set([...s.selectedPaths].filter((p) => still.has(p)))
+            : s.selectedPaths;
+        // Nothing left to show: the toggle hides, so leave the Deleted view.
+        const leave = s.viewMode === "deleted" && deletedImages.length === 0;
+        return {
+          deletedImages,
+          selectedPaths: selectionPruned,
+          ...(leave
+            ? { viewMode: "photos" as const, ...clearGridOnFolderChange }
+            : {}),
+        };
+      });
+    } catch (err) {
+      console.error("list_deleted failed:", err);
     }
   },
+
+  /*
+   * One photo goes straight to Deleted (Cmd+Z or the Deleted view bring it
+   * back); two or more ask first.
+   */
+  requestDelete: (paths) => {
+    if (paths.length === 0 || get().viewMode !== "photos") return;
+    if (paths.length === 1) {
+      void get().deleteSelection(paths);
+      return;
+    }
+    set({ pendingDelete: paths });
+  },
+  cancelDelete: () => set({ pendingDelete: null }),
+  confirmDelete: () => {
+    const paths = get().pendingDelete;
+    set({ pendingDelete: null });
+    if (paths) void get().deleteSelection(paths);
+  },
+
+  undoLastDelete: () => {
+    const refs = get().lastDeleted;
+    if (!refs) return;
+    set({ lastDeleted: null });
+    void get().startRestore(refs);
+  },
+
+  /*
+   * Restore = check for name conflicts first. None: restore straight away.
+   * Some: open the conflict dialog, which walks them in order and calls
+   * resolveConflict; the restore runs once every conflict has an answer.
+   */
+  startRestore: async (refs) => {
+    if (refs.length === 0) return;
+    let conflicts: RestoreConflict[];
+    try {
+      conflicts = await invoke<RestoreConflict[]>("check_restore_conflicts", {
+        items: refs,
+      });
+    } catch (err) {
+      set({ notice: `Couldn't restore: ${String(err)}` });
+      return;
+    }
+    if (conflicts.length === 0) {
+      await runRestore(refs, new Map());
+      return;
+    }
+    set({
+      restoreSession: { refs, conflicts, index: 0, resolutions: new Map() },
+    });
+  },
+
+  restorePaths: (paths) => {
+    const refs = refsForDeletedPaths(get().deletedImages, paths);
+    void get().startRestore(refs);
+  },
+
+  resolveConflict: (resolution, applyToRest) => {
+    const session = get().restoreSession;
+    if (!session) return;
+    const resolutions = new Map(session.resolutions);
+    const rest = applyToRest
+      ? session.conflicts.slice(session.index)
+      : [session.conflicts[session.index]];
+    for (const c of rest) resolutions.set(refKey(c), resolution);
+    const index = session.index + rest.length;
+    if (index < session.conflicts.length) {
+      set({ restoreSession: { ...session, resolutions, index } });
+      return;
+    }
+    set({ restoreSession: null });
+    void runRestore(session.refs, resolutions);
+  },
+
+  cancelRestore: () => set({ restoreSession: null }),
+
+  requestPurge: (paths) => {
+    const s = get();
+    if (paths.length === 0 || s.viewMode !== "deleted") return;
+    const refs = refsForDeletedPaths(s.deletedImages, paths);
+    if (refs.length === 0) return;
+    set({ pendingPurge: { refs, count: paths.length } });
+  },
+
+  cancelPurge: () => set({ pendingPurge: null }),
+
+  confirmPurge: async () => {
+    const pending = get().pendingPurge;
+    if (!pending) return;
+    set({ pendingPurge: null });
+    const erasing = new Set(pending.refs.map(refKey));
+    set((s) => ({
+      deletedImages: s.deletedImages.filter(
+        (img) => !img.deleted || !erasing.has(refKey(img.deleted)),
+      ),
+      selectedPaths: new Set<string>(),
+      selectionAnchor: null,
+      selectedIndex: null,
+    }));
+    try {
+      const failed = await invoke<DeletedRef[]>("purge_deleted", {
+        items: pending.refs,
+      });
+      if (failed.length > 0) {
+        set({ notice: `${failed.length} photos couldn't be erased.` });
+      }
+    } catch (err) {
+      set({ notice: `Couldn't erase: ${String(err)}` });
+    }
+    await get().refreshDeleted();
+  },
+
+  setNotice: (notice) => set({ notice }),
 
   /*
    * Bulk rating/tag writes fan out one invoke per path because the backend
@@ -830,6 +1180,7 @@ const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({
       exportSettings: clampExportSettings({ ...s.exportSettings, ...patch }),
     })),
-}));
+  };
+});
 
 export default useAppStore;

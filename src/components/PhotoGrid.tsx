@@ -9,7 +9,10 @@ import { VirtuosoGrid, type VirtuosoGridHandle } from "react-virtuoso";
 import { Minus, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { ImageInfo } from "../types";
-import useAppStore, { DEFAULT_COLS } from "../store/useAppStore";
+import useAppStore, {
+  DEFAULT_COLS,
+  selectDialogOpen,
+} from "../store/useAppStore";
 import GridCell from "./PhotoGrid/GridCell";
 import { primeThumbPath, startExternalDrag } from "../utils/drag";
 
@@ -83,7 +86,9 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
   const selectRange = useAppStore((s) => s.selectRange);
   const selectAll = useAppStore((s) => s.selectAll);
   const clearSelection = useAppStore((s) => s.clearSelection);
-  const deleteSelection = useAppStore((s) => s.deleteSelection);
+  const requestDelete = useAppStore((s) => s.requestDelete);
+  const requestPurge = useAppStore((s) => s.requestPurge);
+  const undoLastDelete = useAppStore((s) => s.undoLastDelete);
   const bulkUpdateRating = useAppStore((s) => s.bulkUpdateRating);
   const setHoveredPath = useAppStore((s) => s.setHoveredPath);
   const selectedIndex = useAppStore((s) => s.selectedIndex);
@@ -202,6 +207,8 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (activePalette !== null) return;
+      // The dialog owns the keyboard (Enter/Escape/Delete) while it's up.
+      if (selectDialogOpen(useAppStore.getState())) return;
       /*
        * When the viewer is open, DetailView owns all non-modifier keys
        * (arrow nav, Escape, 0-5 rating) and modifier keys (Cmd+-/0/+
@@ -219,6 +226,14 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
       if (useAppStore.getState().selectedIndex !== null) return;
 
       const mod = e.metaKey || e.ctrlKey;
+      const deletedView = useAppStore.getState().viewMode === "deleted";
+
+      if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
+        if (deletedView) return;
+        e.preventDefault();
+        undoLastDelete();
+        return;
+      }
 
       if (mod && (e.key === "a" || e.key === "A")) {
         e.preventDefault();
@@ -270,7 +285,10 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
         e.preventDefault();
         const visibleSet = new Set(orderedPaths);
         const toDelete = [...sel].filter((p) => visibleSet.has(p));
-        if (toDelete.length > 0) deleteSelection(toDelete);
+        if (toDelete.length === 0) return;
+        // Both go through a confirmation dialog.
+        if (deletedView) requestPurge(toDelete);
+        else requestDelete(toDelete);
         return;
       }
 
@@ -285,6 +303,7 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
        * get silently re-rated behind the user's back.
        */
       if (e.key >= "0" && e.key <= "5") {
+        if (deletedView) return;
         const sel = useAppStore.getState().selectedPaths;
         if (sel.size === 0) return;
         e.preventDefault();
@@ -306,7 +325,9 @@ const PhotoGrid = ({ images, memberMap, onSelect }: Props) => {
     stepGridCols,
     selectAll,
     clearSelection,
-    deleteSelection,
+    requestDelete,
+    requestPurge,
+    undoLastDelete,
     bulkUpdateRating,
   ]);
 
