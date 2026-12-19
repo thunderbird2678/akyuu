@@ -426,8 +426,7 @@ const DetailView = ({ images }: Props) => {
         ? imgNatural.w === cached.w && imgNatural.h === cached.h
         : Boolean(
             imgEl?.complete &&
-            imgEl.src ===
-              toSwiftImgUrl(path, images[selectedIndex]?.rev) &&
+            imgEl.src === toSwiftImgUrl(path, images[selectedIndex]?.rev) &&
             imgEl.naturalWidth > 0,
           )
       : false;
@@ -691,7 +690,11 @@ const DetailView = ({ images }: Props) => {
               onClick={() =>
                 image.rating === r ? setRating(undefined) : setRating(r)
               }
-              title={readOnly ? "Restore the photo to rate it" : `Rate ${r} (press ${r})`}
+              title={
+                readOnly
+                  ? "Restore the photo to rate it"
+                  : `Rate ${r} (press ${r})`
+              }
               disabled={readOnly}
               className={cn(
                 "text-lg leading-none transition-colors cursor-default",

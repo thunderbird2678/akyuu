@@ -45,7 +45,10 @@ const ViewModeToggle = () => {
   return (
     <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5">
       {segment("photos", "Photos")}
-      {segment("deleted", deletedCount > 0 ? `Deleted (${deletedCount})` : "Deleted")}
+      {segment(
+        "deleted",
+        deletedCount > 0 ? `Deleted (${deletedCount})` : "Deleted",
+      )}
     </div>
   );
 };

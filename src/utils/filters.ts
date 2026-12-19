@@ -10,9 +10,7 @@ import type { ImageInfo } from "../types";
  * no assertions, no hidden "rating is null means unrated" hack.
  */
 export type RatingFilter =
-  | { value: number; mode: "exact" | "gte" }
-  | { mode: "unrated" }
-  | null;
+  { value: number; mode: "exact" | "gte" } | { mode: "unrated" } | null;
 
 export interface FilterState {
   rating: RatingFilter;

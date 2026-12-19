@@ -80,8 +80,7 @@ const CommandPalette = ({
 
   useEffect(() => {
     const el = listRef.current?.children[clampedIndex] as
-      | HTMLElement
-      | undefined;
+      HTMLElement | undefined;
     el?.scrollIntoView({ block: "nearest" });
   }, [clampedIndex]);
 

@@ -33,7 +33,13 @@ const plural = (n: number, one: string, many = `${one}s`) =>
 const isMarked = (img: ImageInfo) =>
   (img.rating ?? 0) > 0 || (img.tags?.length ?? 0) > 0;
 
-const SmallThumb = ({ img, className }: { img: ImageInfo; className?: string }) => (
+const SmallThumb = ({
+  img,
+  className,
+}: {
+  img: ImageInfo;
+  className?: string;
+}) => (
   <img
     src={toSwiftThumbUrl(img.path, img.rev)}
     alt=""
@@ -131,7 +137,11 @@ const DeleteConfirmDialog = () => {
 
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction ref={actionRef} destructive onClick={confirmDelete}>
+          <AlertDialogAction
+            ref={actionRef}
+            destructive
+            onClick={confirmDelete}
+          >
             Delete
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -249,7 +259,9 @@ const SideCard = ({ label, side }: { label: string; side: Side }) => (
       {side.img ? (
         <SmallThumb img={side.img} className="h-full w-full object-contain" />
       ) : (
-        <span className="px-3 text-center text-muted-foreground">No preview</span>
+        <span className="px-3 text-center text-muted-foreground">
+          No preview
+        </span>
       )}
     </div>
     <div className="truncate font-medium text-foreground" title={side.name}>
@@ -296,7 +308,9 @@ const RestoreConflictDialog = () => {
   };
 
   const inBatch = conflict.batchId !== null;
-  const folderName = described ? fileName(described.folder) || described.folder : "";
+  const folderName = described
+    ? fileName(described.folder) || described.folder
+    : "";
 
   return (
     <AlertDialog open onOpenChange={(open) => !open && cancelRestore()}>
